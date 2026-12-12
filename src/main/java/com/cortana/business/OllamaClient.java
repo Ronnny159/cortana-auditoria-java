@@ -135,49 +135,54 @@ public class OllamaClient {
     }
 
     private InformeAuditoria validarYParsearInforme(String jsonRaw) {
-    try {
-        // Limpieza preventiva de markdown
-        String cleanJson = jsonRaw.trim()
-                .replaceAll("^```json\\s*", "")
-                .replaceAll("\\s*```$", "")
-                .trim();
-        
-        JsonObject root = gson.fromJson(cleanJson, JsonObject.class);
-        
-        if (root == null || !root.has("puntuacion") || !root.has("hallazgos")) {
-            throw new JsonSyntaxException("JSON incompleto: faltan campos obligatorios");
-        }
-
-        // Extraer puntuación con fallback seguro
-        int puntuacion = root.get("puntuacion").isJsonNull() 
-            ? 0 
-            : root.get("puntuacion").getAsInt();
-
-        // Extraer resumen (puede venir como "resumen" o "summary")
-        String resumen = "Sin resumen disponible";
-        if (root.has("resumen") && !root.get("resumen").isJsonNull()) {
-            resumen = root.get("resumen").getAsString();
-        } else if (root.has("summary") && !root.get("summary").isJsonNull()) {
-            resumen = root.get("summary").getAsString();
-        }
-
-        // Extraer hallazgos con tolerancia a nombres variantes
-        List<Hallazgo> hallazgos = new ArrayList<>();
-        if (root.has("hallazgos") && root.get("hallazgos").isJsonArray()) {
-            for (var item : root.getAsJsonArray("hallazgos")) {
-                JsonObject h = item.getAsJsonObject();
-                
-                String severidad = getStr(h, "severidad", "severidad", "severity", "N/A");
-                int linea = getInt(h, 0, "linea", "line", "línea");
-                String descripcion = getStr(h, "descripcion", "descripcion", "descripción", "description", "Sin descripción");
-                String recomendacion = getStr(h, "recomendacion", "recomendacion", "recomendación", "recommendation", "Sin recomendación");
-                
-                hallazgos.add(new Hallazgo(severidad, linea, descripcion, recomendacion));
+        try {
+            // Paso 1: Parsear el JSON de la API de Ollama para extraer el campo "response"
+            JsonObject apiResponse = gson.fromJson(jsonRaw, JsonObject.class);
+            
+            if (apiResponse == null || !apiResponse.has("response") || apiResponse.get("response").isJsonNull()) {
+                throw new JsonSyntaxException("La respuesta de Ollama no contiene el campo 'response'");
             }
-        }
+            
+            String jsonInterno = apiResponse.get("response").getAsString();
+            
+            // Paso 2: Limpiar markdown si la IA lo añadió
+            String cleanJson = jsonInterno.trim()
+                    .replaceAll("^```json\\s*", "")
+                    .replaceAll("\\s*```$", "")
+                    .trim();
+            
+            // Paso 3: Parsear el JSON interno como InformeAuditoria
+            JsonObject root = gson.fromJson(cleanJson, JsonObject.class);
+            
+            if (root == null || !root.has("puntuacion") || !root.has("hallazgos")) {
+                throw new JsonSyntaxException("JSON incompleto: faltan campos obligatorios");
+            }
 
-        return new InformeAuditoria(puntuacion, resumen, hallazgos);
-        
+            int puntuacion = root.get("puntuacion").isJsonNull() ? 0 : root.get("puntuacion").getAsInt();
+
+            String resumen = "Sin resumen disponible";
+            if (root.has("resumen") && !root.get("resumen").isJsonNull()) {
+                resumen = root.get("resumen").getAsString();
+            } else if (root.has("summary") && !root.get("summary").isJsonNull()) {
+                resumen = root.get("summary").getAsString();
+            }
+
+            List<Hallazgo> hallazgos = new ArrayList<>();
+            if (root.has("hallazgos") && root.get("hallazgos").isJsonArray()) {
+                for (var item : root.getAsJsonArray("hallazgos")) {
+                    JsonObject h = item.getAsJsonObject();
+                    
+                    String severidad = getStr(h, "N/A", "severidad", "severity");
+                    int linea = getInt(h, 0, "linea", "line", "línea");
+                    String descripcion = getStr(h, "Sin descripción", "descripcion", "descripción", "description");
+                    String recomendacion = getStr(h, "Sin recomendación", "recomendacion", "recomendación", "recommendation");
+                    
+                    hallazgos.add(new Hallazgo(severidad, linea, descripcion, recomendacion));
+                }
+            }
+
+            return new InformeAuditoria(puntuacion, resumen, hallazgos);
+            
         } catch (JsonSyntaxException e) {
             System.err.println("[VALIDACIÓN IA FALLIDA] La respuesta no es un JSON válido.");
             System.err.println("Respuesta cruda recibida: " + jsonRaw);
