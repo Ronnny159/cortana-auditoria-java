@@ -14,6 +14,7 @@ import java.net.http.HttpClient;
 import java.net.http.HttpRequest;
 import java.net.http.HttpResponse;
 import java.time.Duration;
+import java.util.ArrayList;
 import java.util.List;
 
 public class OllamaClient {
@@ -117,7 +118,8 @@ public class OllamaClient {
             JsonObject jsonObject = gson.fromJson(json, JsonObject.class);
 
             if (jsonObject == null || !jsonObject.has("response") || !jsonObject.has("eval_count") || !jsonObject.has("done")
-                    || jsonObject.get("response").isJsonNull() || jsonObject.get("eval_count").isJsonNull() || jsonObject.get("done").isJsonNull()) {
+                    || jsonObject.get("response").isJsonNull() || jsonObject.get("eval_count").isJsonNull() 
+                || jsonObject.get("done").isJsonNull()) {
                 throw new IOException("La respuesta de Ollama está incompleta.");
             }
 
@@ -133,15 +135,49 @@ public class OllamaClient {
     }
 
     private InformeAuditoria validarYParsearInforme(String jsonRaw) {
-        try {
-            // Limpieza preventiva por si la IA añade ```json ... ``` a pesar de las instrucciones
-            String cleanJson = jsonRaw.trim()
-                    .replaceAll("^```json\\s*", "")
-                    .replaceAll("\\s*```$", "")
-                    .trim();
-            
-            return gson.fromJson(cleanJson, InformeAuditoria.class);
-            
+    try {
+        // Limpieza preventiva de markdown
+        String cleanJson = jsonRaw.trim()
+                .replaceAll("^```json\\s*", "")
+                .replaceAll("\\s*```$", "")
+                .trim();
+        
+        JsonObject root = gson.fromJson(cleanJson, JsonObject.class);
+        
+        if (root == null || !root.has("puntuacion") || !root.has("hallazgos")) {
+            throw new JsonSyntaxException("JSON incompleto: faltan campos obligatorios");
+        }
+
+        // Extraer puntuación con fallback seguro
+        int puntuacion = root.get("puntuacion").isJsonNull() 
+            ? 0 
+            : root.get("puntuacion").getAsInt();
+
+        // Extraer resumen (puede venir como "resumen" o "summary")
+        String resumen = "Sin resumen disponible";
+        if (root.has("resumen") && !root.get("resumen").isJsonNull()) {
+            resumen = root.get("resumen").getAsString();
+        } else if (root.has("summary") && !root.get("summary").isJsonNull()) {
+            resumen = root.get("summary").getAsString();
+        }
+
+        // Extraer hallazgos con tolerancia a nombres variantes
+        List<Hallazgo> hallazgos = new ArrayList<>();
+        if (root.has("hallazgos") && root.get("hallazgos").isJsonArray()) {
+            for (var item : root.getAsJsonArray("hallazgos")) {
+                JsonObject h = item.getAsJsonObject();
+                
+                String severidad = getStr(h, "severidad", "severidad", "severity", "N/A");
+                int linea = getInt(h, 0, "linea", "line", "línea");
+                String descripcion = getStr(h, "descripcion", "descripcion", "descripción", "description", "Sin descripción");
+                String recomendacion = getStr(h, "recomendacion", "recomendacion", "recomendación", "recommendation", "Sin recomendación");
+                
+                hallazgos.add(new Hallazgo(severidad, linea, descripcion, recomendacion));
+            }
+        }
+
+        return new InformeAuditoria(puntuacion, resumen, hallazgos);
+        
         } catch (JsonSyntaxException e) {
             System.err.println("[VALIDACIÓN IA FALLIDA] La respuesta no es un JSON válido.");
             System.err.println("Respuesta cruda recibida: " + jsonRaw);
@@ -152,5 +188,28 @@ public class OllamaClient {
                 List.of(new Hallazgo("CRÍTICO", 0, "Error de formato en la respuesta de la IA", "Reintentar la auditoría"))
             );
         }
+    }
+
+    // Helpers para extraer strings con múltiples nombres posibles
+    private String getStr(JsonObject obj, String fallbackKey, String... keys) {
+        for (String key : keys) {
+            if (obj.has(key) && !obj.get(key).isJsonNull()) {
+                return obj.get(key).getAsString();
+            }
+        }
+        return obj.has(fallbackKey) && !obj.get(fallbackKey).isJsonNull() 
+            ? obj.get(fallbackKey).getAsString() 
+            : fallbackKey;
+    }
+
+    private int getInt(JsonObject obj, int defaultValue, String... keys) {
+        for (String key : keys) {
+            if (obj.has(key) && !obj.get(key).isJsonNull()) {
+                try { 
+                    return obj.get(key).getAsInt(); 
+                } catch (Exception ignored) {}
+            }
+        }
+        return defaultValue;
     }
 }
