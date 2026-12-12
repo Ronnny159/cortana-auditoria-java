@@ -1,25 +1,27 @@
 # Cortana - Auditor de Código Java
 
-Sistema de auditoría de código Java impulsado por IA local (Ollama).
+Sistema de auditoría de código Java impulsado por IA local (Ollama) con persistencia SQLite.
 
 ## Estado del proyecto
 
 ### ✅ Fase 1 - Conexión básica
 - Conexión HTTP con Ollama local
 - Manejo de errores de conexión
-- Respuesta básica de la IA
 
 ### ✅ Fase 2 - Parseador de informes
-- Modelo de informe de auditoría (`InformeAuditoria`, `Hallazgo`)
+- Modelo de informe de auditoría
 - Parseo robusto de JSON con Gson
-- Validación estricta de respuestas (campos, tipos, rangos, semántica)
-- Separación clara entre fallos del sistema y hallazgos de auditoría
+- Validación estricta (campos, tipos, rangos, semántica)
 - 18 pruebas unitarias del parser
 
-### 🔜 Fase 3 - Pendiente
-- Persistencia con SQLite
-- Avatar Live2D
-- Auditoría de código real con informes detallados
+### ✅ Fase 3 - Persistencia SQLite
+- Base de datos SQLite con esquema normalizado
+- Patrón DAO (separación de responsabilidades)
+- Transacciones atómicas (commit/rollback)
+- Hash SHA-256 del código auditado
+- Historial de auditorías persistente
+- Pruebas con base de datos temporal
+
 
 ## Requisitos
 - Java 17+
