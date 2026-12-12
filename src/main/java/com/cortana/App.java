@@ -13,10 +13,23 @@ public class App {
         OllamaClient client = new OllamaClient(url, model);
 
         String prompt = """
-                Eres Cortana, un sistema de auditoría de código Java.
-                Responde únicamente:
-                CORTANA ONLINE
-                """;
+        Eres Cortana, auditor de código Java.
+        Analiza este fragmento:
+        
+        public class Test {
+            private String mensaje = "Hola, \"mundo\"";
+            private int valor = 42;
+            
+            public void metodo() {
+                System.out.println("Línea 1\\nLínea 2\\tTabulación");
+                if (valor > 0) {
+                    System.out.println("OK");
+                }
+            }
+        }
+        
+        Responde únicamente: CÓDIGO RECIBIDO
+        """;
 
         try {
             System.out.println("================================");
