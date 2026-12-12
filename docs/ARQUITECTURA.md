@@ -1,59 +1,42 @@
-# 🏗️ Arquitectura del Sistema
+# Arquitectura de Cortana
 
-## Visión General
-Cortana sigue una arquitectura en **3 capas** con separación clara de responsabilidades:
+## Componentes principales
 
-```
-┌─────────────────────────────────────────┐
-│         CAPA DE PRESENTACIÓN            │
-│   (Interfaz Swing / Consola en Alfa)    │
-└─────────────────┬───────────────────────┘
-                  │
-┌─────────────────▼───────────────────────┐
-│          CAPA DE NEGOCIO                │
-│  (AuditoriaService, OllamaClient)       │
-└─────────────────┬───────────────────────┘
-                  │
-┌─────────────────▼───────────────────────┐
-│          CAPA DE DATOS                  │
-│  (SQLite + Patrón DAO)                  │
-└─────────────────────────────────────────┘
-```
-
-## Paquetes del Proyecto
-
-```
-com.cortana
-├── presentation/    # UI (Swing en v1.0)
-├── business/        # Lógica de auditoría
-├── data/            # Acceso a datos (DAO)
-├── model/           # Entidades del dominio
-└── util/            # Utilidades (Hash, Config)
-```
-
-## Componentes Principales
+### App
+Punto de entrada de la aplicación. Coordina la interacción entre el usuario y el sistema de auditoría.
 
 ### OllamaClient
-- **Responsabilidad:** Comunicarse con la API local de Ollama
-- **Tecnología:** Java HttpClient nativo
-- **Protocolo:** HTTP POST a `localhost:11434/api/chat`
+Cliente HTTP que se comunica con la API local de Ollama.
 
-### AuditoriaService
-- **Responsabilidad:** Orquestar el flujo de auditoría
-- **Patrón:** Controller (GRASP)
+- **Endpoint utilizado**: `/api/generate`
+- **Métodos**:
+  - `generate(prompt)`: Envía un prompt simple y devuelve una `OllamaResponse` (texto, tokens, estado).
+  - `auditarCodigo(codigoJava)`: Envía código Java y devuelve un `InformeAuditoria` estructurado.
 
-### ArchivoDAO / InformeDAO
-- **Responsabilidad:** Persistencia en SQLite
-- **Patrón:** DAO (Data Access Object)
+### Modelos
+- `OllamaResponse`: Respuesta simple de Ollama (texto, tokens, estado).
+- `InformeAuditoria`: Informe estructurado con puntuación (0-100), resumen y lista de hallazgos.
+- `Hallazgo`: Un problema encontrado en el código auditado (severidad, línea, descripción, recomendación).
 
-## Flujo de Datos
-1. Usuario selecciona directorio
-2. Sistema lee archivos `.java`
-3. Calcula hash SHA-256 de cada archivo
-4. Verifica en DB si ya fue auditado
-5. Si no, envía código a Ollama
-6. Recibe y parsea respuesta JSON
-7. Guarda informe en SQLite
-8. Muestra resultados al usuario
-```
+## Contrato de datos del informe
 
+| Campo         | Tipo    | Regla                                    |
+| ------------- | ------- | ---------------------------------------- |
+| puntuacion    | int     | Entero entre 0 y 100                     |
+| resumen       | String  | No vacío                                 |
+| hallazgos     | Array   | Puede estar vacío                        |
+| severidad     | String  | CRÍTICO, ALTO, MEDIO o BAJO              |
+| linea         | int     | Entero no negativo (0 si es desconocida) |
+| descripcion   | String  | No vacío                                 |
+| recomendacion | String  | No vacío                                 |
+
+Si la respuesta de la IA no cumple este contrato, `auditarCodigo()` lanza `IOException`.
+
+## Flujo de auditoría
+1. El usuario proporciona código Java.
+2. `OllamaClient` envía el código con un prompt estructurado y `format: "json"`.
+3. Ollama responde con un JSON envuelto en su formato estándar (`{"response": "...", ...}`).
+4. `OllamaClient` extrae el campo `response`, limpia markdown y parsea el JSON interno.
+5. Se validan estrictamente todos los campos, tipos, rangos y valores semánticos.
+6. Si todo es válido, se devuelve un `InformeAuditoria`.
+7. Si algo falla, se lanza `IOException` (fallo del sistema, no del código auditado).

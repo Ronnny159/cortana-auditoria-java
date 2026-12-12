@@ -18,8 +18,13 @@ import java.net.http.HttpResponse;
 import java.time.Duration;
 import java.util.ArrayList;
 import java.util.List;
+import java.util.Set;
 
 public class OllamaClient {
+
+    private static final Set<String> SEVERIDADES_PERMITIDAS = Set.of(
+            "CRÍTICO", "CRITICO", "ALTO", "MEDIO", "BAJO"
+    );
 
     private final HttpClient httpClient;
     private final String baseURI;
@@ -127,7 +132,6 @@ public class OllamaClient {
         }
     }
 
-    // Package-private para poder probarlo desde los tests
     InformeAuditoria validarYParsearInforme(String jsonRaw) throws IOException {
         try {
             JsonObject apiResponse = gson.fromJson(jsonRaw, JsonObject.class);
@@ -150,19 +154,20 @@ public class OllamaClient {
         }
     }
 
-    // Package-private para poder probarlo desde los tests
     InformeAuditoria parsearInformeEstricto(String cleanJson) throws IOException {
         JsonObject root;
+        
         try {
             root = gson.fromJson(cleanJson, JsonObject.class);
         } catch (JsonSyntaxException e) {
-            throw new IOException("El JSON interno es malformado. Causa: " + e.getMessage(), e);
+            throw new IOException("El JSON está malformado y no se puede parsear. Causa: " + e.getMessage(), e);
         }
         
         if (root == null) {
             throw new IOException("El JSON interno es nulo tras el parseo.");
         }
 
+        // Validación de campos obligatorios
         if (!root.has("puntuacion")) {
             throw new IOException("Falta el campo obligatorio 'puntuacion'.");
         }
@@ -173,6 +178,7 @@ public class OllamaClient {
             throw new IOException("Falta el campo obligatorio 'hallazgos'.");
         }
 
+        // Validación de tipos
         if (!root.get("puntuacion").isJsonPrimitive() || !root.get("puntuacion").getAsJsonPrimitive().isNumber()) {
             throw new IOException("El campo 'puntuacion' debe ser un número.");
         }
@@ -180,16 +186,22 @@ public class OllamaClient {
             throw new IOException("El campo 'resumen' debe ser un string.");
         }
         if (!root.get("hallazgos").isJsonArray()) {
-            throw new IOException("El campo 'hallazgos' debe ser un arreglo. Tipo recibido: " + root.get("hallazgos").getClass().getSimpleName());
+            throw new IOException("El campo 'hallazgos' debe ser un arreglo.");
         }
 
+        // Validación de rango de puntuación
         int puntuacion = root.get("puntuacion").getAsInt();
         if (puntuacion < 0 || puntuacion > 100) {
             throw new IOException("La puntuación está fuera del rango permitido (0-100). Valor recibido: " + puntuacion);
         }
 
+        // Validación de resumen no vacío
         String resumen = root.get("resumen").getAsString();
+        if (resumen.trim().isEmpty()) {
+            throw new IOException("El campo 'resumen' no puede estar vacío.");
+        }
 
+        // Parsear hallazgos con validación estricta
         List<Hallazgo> hallazgos = new ArrayList<>();
         JsonArray arrayHallazgos = root.getAsJsonArray("hallazgos");
         
@@ -200,12 +212,28 @@ public class OllamaClient {
             }
             JsonObject h = item.getAsJsonObject();
             
-            String severidad = getStr(h, "DESCONOCIDA", "severidad", "severity");
-            int linea = getInt(h, 0, "linea", "line");
-            String descripcion = getStr(h, "Sin descripción", "descripcion", "description");
-            String recomendacion = getStr(h, "Sin recomendación", "recomendacion", "recommendation");
+            // Validar severidad (debe ser uno de los valores permitidos)
+            String severidad = getStr(h, null, "severidad", "severity");
+            if (severidad == null || !SEVERIDADES_PERMITIDAS.contains(severidad.toUpperCase())) {
+                throw new IOException("El hallazgo en índice " + i + " tiene una severidad inválida: '" + severidad + "'. Debe ser CRÍTICO, ALTO, MEDIO o BAJO.");
+            }
             
-            hallazgos.add(new Hallazgo(severidad, linea, descripcion, recomendacion));
+            // Validar línea (entero no negativo)
+            int linea = getIntEstricto(h, i, "linea", "line");
+            
+            // Validar descripción (no vacía)
+            String descripcion = getStr(h, null, "descripcion", "description");
+            if (descripcion == null || descripcion.trim().isEmpty()) {
+                throw new IOException("El hallazgo en índice " + i + " tiene una descripción vacía.");
+            }
+            
+            // Validar recomendación (no vacía)
+            String recomendacion = getStr(h, null, "recomendacion", "recommendation");
+            if (recomendacion == null || recomendacion.trim().isEmpty()) {
+                throw new IOException("El hallazgo en índice " + i + " tiene una recomendación vacía.");
+            }
+            
+            hallazgos.add(new Hallazgo(severidad.toUpperCase(), linea, descripcion, recomendacion));
         }
 
         return new InformeAuditoria(puntuacion, resumen, hallazgos);
@@ -231,6 +259,9 @@ public class OllamaClient {
         }
     }
 
+    /**
+     * Extrae un string del JSON. Devuelve null si no se encuentra o no es válido.
+     */
     private String getStr(JsonObject obj, String defaultValue, String... keys) {
         for (String key : keys) {
             if (obj.has(key) && obj.get(key).isJsonPrimitive() && obj.get(key).getAsJsonPrimitive().isString()) {
@@ -240,15 +271,26 @@ public class OllamaClient {
         return defaultValue;
     }
 
-    private int getInt(JsonObject obj, int defaultValue, String... keys) {
+    /**
+     * Extrae un entero del JSON.
+     * Si el campo NO existe: devuelve 0 (la IA puede no conocer la línea exacta).
+     * Si el campo EXISTE pero no es número válido o es negativo: lanza IOException.
+     */
+    private int getIntEstricto(JsonObject obj, int indiceHallazgo, String... keys) throws IOException {
         for (String key : keys) {
-            if (obj.has(key) && obj.get(key).isJsonPrimitive() && obj.get(key).getAsJsonPrimitive().isNumber()) {
-                try {
-                    return obj.get(key).getAsInt();
-                } catch (Exception ignored) {
+            if (obj.has(key)) {
+                JsonElement element = obj.get(key);
+                if (!element.isJsonPrimitive() || !element.getAsJsonPrimitive().isNumber()) {
+                    throw new IOException("El hallazgo en índice " + indiceHallazgo + " tiene el campo '" + key + "' con un valor no numérico.");
                 }
+                int valor = element.getAsInt();
+                if (valor < 0) {
+                    throw new IOException("El hallazgo en índice " + indiceHallazgo + " tiene el campo '" + key + "' con valor negativo: " + valor);
+                }
+                return valor;
             }
         }
-        return defaultValue;
+        // Si ningún campo existe, devolvemos 0 como valor por defecto aceptable
+        return 0;
     }
 }

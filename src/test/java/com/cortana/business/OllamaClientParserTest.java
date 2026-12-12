@@ -147,4 +147,105 @@ public class OllamaClientParserTest {
             """;
         client.validarYParsearInforme(jsonExterior);
     }
+
+    // === NUEVOS TESTS PARA VALIDACIONES SEMÁNTICAS ===
+
+    @Test(expected = IOException.class)
+    public void testSeveridadInvalida() throws IOException {
+        String json = """
+            {
+              "puntuacion": 50,
+              "resumen": "Severidad inválida",
+              "hallazgos": [
+                {"severidad": "URGENTE", "linea": 1, "descripcion": "Algo", "recomendacion": "Arreglar"}
+              ]
+            }
+            """;
+        client.parsearInformeEstricto(json);
+    }
+
+    @Test(expected = IOException.class)
+    public void testResumenVacio() throws IOException {
+        String json = """
+            {
+              "puntuacion": 50,
+              "resumen": "   ",
+              "hallazgos": []
+            }
+            """;
+        client.parsearInformeEstricto(json);
+    }
+
+    @Test(expected = IOException.class)
+    public void testDescripcionVacia() throws IOException {
+        String json = """
+            {
+              "puntuacion": 50,
+              "resumen": "OK",
+              "hallazgos": [
+                {"severidad": "ALTO", "linea": 1, "descripcion": "", "recomendacion": "Arreglar"}
+              ]
+            }
+            """;
+        client.parsearInformeEstricto(json);
+    }
+
+    @Test(expected = IOException.class)
+    public void testRecomendacionVacia() throws IOException {
+        String json = """
+            {
+              "puntuacion": 50,
+              "resumen": "OK",
+              "hallazgos": [
+                {"severidad": "ALTO", "linea": 1, "descripcion": "Problema", "recomendacion": ""}
+              ]
+            }
+            """;
+        client.parsearInformeEstricto(json);
+    }
+
+    @Test(expected = IOException.class)
+    public void testLineaNegativa() throws IOException {
+        String json = """
+            {
+              "puntuacion": 50,
+              "resumen": "OK",
+              "hallazgos": [
+                {"severidad": "ALTO", "linea": -5, "descripcion": "Problema", "recomendacion": "Arreglar"}
+              ]
+            }
+            """;
+        client.parsearInformeEstricto(json);
+    }
+
+    @Test(expected = IOException.class)
+    public void testLineaEsString() throws IOException {
+        String json = """
+            {
+              "puntuacion": 50,
+              "resumen": "OK",
+              "hallazgos": [
+                {"severidad": "ALTO", "linea": "desconocida", "descripcion": "Problema", "recomendacion": "Arreglar"}
+              ]
+            }
+            """;
+        client.parsearInformeEstricto(json);
+    }
+
+    @Test
+    public void testHallazgoSinCampoLinea() throws IOException {
+        // Si no existe el campo "linea", se acepta 0 como valor por defecto
+        String json = """
+            {
+              "puntuacion": 50,
+              "resumen": "OK",
+              "hallazgos": [
+                {"severidad": "ALTO", "descripcion": "Problema sin línea conocida", "recomendacion": "Arreglar"}
+              ]
+            }
+            """;
+        InformeAuditoria informe = client.parsearInformeEstricto(json);
+        assertEquals(1, informe.hallazgos().size());
+        assertEquals(0, informe.hallazgos().get(0).linea());
+    }
 }
