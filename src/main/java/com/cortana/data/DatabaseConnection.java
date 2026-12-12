@@ -25,7 +25,8 @@ public class DatabaseConnection implements AutoCloseable {
             stmt.execute("""
                 CREATE TABLE IF NOT EXISTS informes_auditoria (
                     id INTEGER PRIMARY KEY AUTOINCREMENT,
-                    hash_codigo TEXT NOT NULL CHECK(length(hash_codigo) = 64),
+                    hash_codigo TEXT NOT NULL 
+                    CHECK(length(hash_codigo) = 64 AND hash_codigo NOT GLOB '*[^0-9a-f]*'),
                     puntuacion INTEGER NOT NULL CHECK(puntuacion BETWEEN 0 AND 100),
                     resumen TEXT NOT NULL CHECK(length(resumen) > 0),
                     modelo TEXT NOT NULL,

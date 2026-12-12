@@ -181,4 +181,48 @@ public class InformeAuditoriaDAOTest {
             return rs.getInt(1);
         }
     }
+    /**
+     * P3: Demuestra que los datos persisten después de cerrar y reabrir la conexión.
+     * Este es el criterio P3-11 del checklist de Fase 3.
+     */
+    @Test
+    public void testPersistenciaTrasCerrarYReabrirConexion() throws Exception {
+        Path tempDb = Files.createTempFile("cortana-persist-", ".db");
+        
+        try {
+            // 1. Primera conexión: guardar informe
+            DatabaseConnection db1 = new DatabaseConnection(tempDb.toString());
+            db1.inicializarEsquema();
+            InformeAuditoriaDAO dao1 = new InformeAuditoriaDAO(db1.getConnection());
+            
+            int id = dao1.guardarInforme(
+                new InformeAuditoria(85, "Informe persistente", 
+                    List.of(new Hallazgo("BAJO", 1, "Detalle menor", "Revisar"))),
+                "a".repeat(64), "modelo-test", "v1"
+            );
+            assertTrue(id > 0);
+            db1.close();
+            
+            // 2. Segunda conexión: recuperar (simula reinicio de Cortana)
+            DatabaseConnection db2 = new DatabaseConnection(tempDb.toString());
+            db2.inicializarEsquema();
+            InformeAuditoriaDAO dao2 = new InformeAuditoriaDAO(db2.getConnection());
+            
+            InformeAuditoriaDAO.InformeDetalle detalle = dao2.buscarDetallePorId(id);
+            
+            assertNotNull("El informe debe persistir tras cerrar la conexión", detalle);
+            assertEquals(85, detalle.puntuacion());
+            assertEquals("Informe persistente", detalle.resumen());
+            assertEquals("modelo-test", detalle.modelo());
+            assertEquals("v1", detalle.versionPrompt());
+            assertEquals("a".repeat(64), detalle.hashCodigo());
+            assertNotNull(detalle.fechaCreacion());
+            assertEquals(1, detalle.hallazgos().size());
+            assertEquals("BAJO", detalle.hallazgos().get(0).severidad());
+            
+            db2.close();
+        } finally {
+            Files.deleteIfExists(tempDb);
+        }
+    }
 }
