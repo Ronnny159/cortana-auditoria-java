@@ -1,9 +1,11 @@
-
 package com.cortana.business;
 
+import com.cortana.modelo.Hallazgo;
+import com.cortana.modelo.InformeAuditoria;
 import com.google.gson.Gson;
 import com.google.gson.JsonObject;
 import com.google.gson.JsonParseException;
+import com.google.gson.JsonSyntaxException;
 
 import java.io.IOException;
 import java.net.ConnectException;
@@ -12,6 +14,7 @@ import java.net.http.HttpClient;
 import java.net.http.HttpRequest;
 import java.net.http.HttpResponse;
 import java.time.Duration;
+import java.util.List;
 
 public class OllamaClient {
 
@@ -30,9 +33,7 @@ public class OllamaClient {
                 .build();
     }
 
-    public OllamaResponse generate(String prompt)
-            throws IOException, InterruptedException {
-
+    public OllamaResponse generate(String prompt) throws IOException, InterruptedException {
         JsonObject requestBody = new JsonObject();
         requestBody.addProperty("model", model);
         requestBody.addProperty("prompt", prompt);
@@ -42,53 +43,82 @@ public class OllamaClient {
                 .uri(URI.create(baseURI + "/api/generate"))
                 .timeout(Duration.ofMinutes(3))
                 .header("Content-Type", "application/json")
-                .POST(HttpRequest.BodyPublishers.ofString(
-                        gson.toJson(requestBody)))
+                .POST(HttpRequest.BodyPublishers.ofString(gson.toJson(requestBody)))
                 .build();
 
         try {
-            HttpResponse<String> response = httpClient.send(
-                    request,
-                    HttpResponse.BodyHandlers.ofString()
-            );
+            HttpResponse<String> response = httpClient.send(request, HttpResponse.BodyHandlers.ofString());
 
             if (response.statusCode() != 200) {
-                throw new IOException(
-                        "Error HTTP: " + response.statusCode()
-                        + "\nRespuesta: " + response.body()
-                );
+                throw new IOException("Error HTTP: " + response.statusCode() + "\nRespuesta: " + response.body());
             }
 
             return parseOllamaResponse(response.body());
 
         } catch (ConnectException e) {
-            throw new IOException(
-                    "No se pudo conectar con Ollama en "
-                    + baseURI + ". ¿Está ejecutándose?",
-                    e
-            );
+            throw new IOException("No se pudo conectar con Ollama en " + baseURI + ". ¿Está ejecutándose?", e);
         }
     }
 
-    private OllamaResponse parseOllamaResponse(String json)
-            throws IOException {
+    public InformeAuditoria auditarCodigo(String codigoJava) throws IOException, InterruptedException {
+        String prompt = """
+                Eres Cortana, un sistema experto de auditoría de código Java.
+                Analiza el siguiente código y responde ÚNICAMENTE con un objeto JSON válido.
+                No incluyas markdown (```json), ni texto explicativo fuera del JSON.
+                
+                Estructura JSON requerida:
+                {
+                  "puntuacion": 0,
+                  "resumen": "Breve resumen del estado del código",
+                  "hallazgos": [
+                    {
+                      "severidad": "CRÍTICO",
+                      "linea": 0,
+                      "descripcion": "Descripción clara del problema",
+                      "recomendacion": "Cómo solucionarlo"
+                    }
+                  ]
+                }
+                
+                Código a auditar:
+                %s
+                """.formatted(codigoJava);
+
+        // ¡MEJORA: Usamos JsonObject para que Gson escape todo automáticamente!
+        JsonObject requestBody = new JsonObject();
+        requestBody.addProperty("model", model);
+        requestBody.addProperty("prompt", prompt); // Gson escapa \n, ", etc. de forma nativa y segura
+        requestBody.addProperty("format", "json");
+        requestBody.addProperty("stream", false);
+
+        HttpRequest request = HttpRequest.newBuilder()
+                .uri(URI.create(baseURI + "/api/generate"))
+                .timeout(Duration.ofMinutes(3))
+                .header("Content-Type", "application/json")
+                .POST(HttpRequest.BodyPublishers.ofString(gson.toJson(requestBody)))
+                .build();
 
         try {
-            JsonObject jsonObject = gson.fromJson(
-                    json, JsonObject.class
-            );
+            HttpResponse<String> response = httpClient.send(request, HttpResponse.BodyHandlers.ofString());
+            
+            if (response.statusCode() != 200) {
+                throw new IOException("Error al auditar. Código HTTP: " + response.statusCode());
+            }
+            
+            return validarYParsearInforme(response.body());
+            
+        } catch (ConnectException e) {
+            throw new IOException("No se pudo conectar con Ollama. ¿Está el servidor ejecutándose?", e);
+        }
+    }
 
-            if (jsonObject == null
-                    || !jsonObject.has("response")
-                    || !jsonObject.has("eval_count")
-                    || !jsonObject.has("done")
-                    || jsonObject.get("response").isJsonNull()
-                    || jsonObject.get("eval_count").isJsonNull()
-                    || jsonObject.get("done").isJsonNull()) {
+    private OllamaResponse parseOllamaResponse(String json) throws IOException {
+        try {
+            JsonObject jsonObject = gson.fromJson(json, JsonObject.class);
 
-                throw new IOException(
-                        "La respuesta de Ollama está incompleta."
-                );
+            if (jsonObject == null || !jsonObject.has("response") || !jsonObject.has("eval_count") || !jsonObject.has("done")
+                    || jsonObject.get("response").isJsonNull() || jsonObject.get("eval_count").isJsonNull() || jsonObject.get("done").isJsonNull()) {
+                throw new IOException("La respuesta de Ollama está incompleta.");
             }
 
             String text = jsonObject.get("response").getAsString();
@@ -98,8 +128,28 @@ public class OllamaClient {
             return new OllamaResponse(text, tokens, isDone);
 
         } catch (JsonParseException | IllegalStateException e) {
-            throw new IOException(
-                    "No se pudo interpretar el JSON de Ollama.", e
+            throw new IOException("No se pudo interpretar el JSON de Ollama.", e);
+        }
+    }
+
+    private InformeAuditoria validarYParsearInforme(String jsonRaw) {
+        try {
+            // Limpieza preventiva por si la IA añade ```json ... ``` a pesar de las instrucciones
+            String cleanJson = jsonRaw.trim()
+                    .replaceAll("^```json\\s*", "")
+                    .replaceAll("\\s*```$", "")
+                    .trim();
+            
+            return gson.fromJson(cleanJson, InformeAuditoria.class);
+            
+        } catch (JsonSyntaxException e) {
+            System.err.println("[VALIDACIÓN IA FALLIDA] La respuesta no es un JSON válido.");
+            System.err.println("Respuesta cruda recibida: " + jsonRaw);
+            
+            return new InformeAuditoria(
+                0, 
+                "Error de validación: La IA no generó un formato JSON correcto.", 
+                List.of(new Hallazgo("CRÍTICO", 0, "Error de formato en la respuesta de la IA", "Reintentar la auditoría"))
             );
         }
     }
