@@ -1,3 +1,8 @@
+# Base de datos SQLite (NUNCA subir)
+data/*.db
+data/*.db-shm
+data/*.db-wal
+
 # Maven
 /target/
 
