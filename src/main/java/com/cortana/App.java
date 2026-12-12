@@ -1,16 +1,49 @@
 package com.cortana;
 
-/**
- * Punto de entrada de la aplicación Cortana.
- * Versión Alfa-01: Consola.
- */
+import com.cortana.business.OllamaClient;
+import com.cortana.business.OllamaResponse;
+
 public class App {
+
     public static void main(String[] args) {
-        System.out.println("🤖 Cortana - Auditoría de Código Java con IA Local");
-        System.out.println("Versión: Alfa-01");
-        System.out.println("Modelo: Qwen2.5-Coder-7B (Ollama)");
-        System.out.println("──────────────────────────────────────────────────");
-        System.out.println("Sistema iniciado correctamente.");
-        System.out.println("Próximo paso: implementar OllamaClient (Fase 1)");
+        String url = "http://localhost:11434";
+        String model = "qwen2.5-coder:7b-instruct-q4_K_M";
+        String modelDisplay = "Qwen2.5-Coder 7B";
+
+        OllamaClient client = new OllamaClient(url, model);
+
+        String prompt = """
+                Eres Cortana, un sistema de auditoría de código Java.
+                Responde únicamente:
+                CORTANA ONLINE
+                """;
+
+        try {
+            System.out.println("================================");
+            System.out.println("       CORTANA - ALFA 01");
+            System.out.println("================================\n");
+
+            System.out.println("[CONEXIÓN]");
+            System.out.println("Servidor: localhost:11434");
+            System.out.println("Modelo: " + modelDisplay);
+            System.out.println("Estado: CONECTADO\n");
+
+            System.out.println("[RESPUESTA DE IA]");
+            OllamaResponse response = client.generate(prompt);
+            System.out.println(response.text());
+            System.out.println();
+
+            System.out.println("[ESTADÍSTICAS]");
+            System.out.println("Tokens generados: " + response.tokensGenerated());
+            System.out.println("Estado de generación: " + (response.isDone() ? "COMPLETADA" : "EN PROGRESO"));
+            
+            System.out.println("\n================================");
+            System.out.println("Auditoría de conexión finalizada.");
+            System.out.println("================================");
+
+        } catch (Exception e) {
+            System.err.println("\n[ERROR] Fallo en la conexión con Ollama:");
+            System.err.println(e.getMessage());
+        }
     }
 }
