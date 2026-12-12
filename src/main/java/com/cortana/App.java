@@ -4,6 +4,8 @@ import com.cortana.business.OllamaClient;
 import com.cortana.modelo.InformeAuditoria;
 import com.cortana.modelo.Hallazgo;
 
+import java.io.IOException;
+
 public class App {
 
     public static void main(String[] args) {
@@ -12,7 +14,6 @@ public class App {
 
         OllamaClient client = new OllamaClient(url, model);
 
-        // Código Java con errores deliberados (inyección SQL, recursos no cerrados, etc.)
         String codigoParaAuditar = """
                 import java.sql.*;
                 public class UsuarioDAO {
@@ -58,9 +59,16 @@ public class App {
             System.out.println("   AUDITORÍA FINALIZADA");
             System.out.println("================================");
 
-        } catch (Exception e) {
-            System.err.println("\n[ERROR] Fallo en el sistema de auditoría:");
+        } catch (IOException e) {
+            System.err.println("\n[ERROR DE SISTEMA] Fallo en el motor de auditoría:");
             System.err.println(e.getMessage());
+            if (e.getCause() != null) {
+                System.err.println("Causa raíz: " + e.getCause().getMessage());
+            }
+            System.err.println("\nEste error es del sistema de interpretación, no del código auditado.");
+        } catch (InterruptedException e) {
+            System.err.println("\n[ERROR] La auditoría fue interrumpida.");
+            Thread.currentThread().interrupt();
         }
     }
 }
