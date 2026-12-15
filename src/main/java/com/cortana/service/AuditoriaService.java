@@ -1,6 +1,8 @@
 package com.cortana.service;
 
 import com.cortana.business.OllamaClient;
+import com.cortana.business.OllamaConnectionException;
+import com.cortana.business.OllamaValidationException;
 import com.cortana.data.DatabaseConnection;
 import com.cortana.data.InformeAuditoriaDAO;
 import com.cortana.modelo.InformeAuditoria;
@@ -34,9 +36,6 @@ public class AuditoriaService {
     private final String modeloUsado;
     private final String versionPrompt;
 
-    /**
-     * Constructor principal con inyección de dependencias y validación.
-     */
     public AuditoriaService(OllamaClient ollamaClient, String dbPath,
                             String modeloUsado, String versionPrompt) {
         Objects.requireNonNull(ollamaClient, "OllamaClient no puede ser nulo");
@@ -60,9 +59,6 @@ public class AuditoriaService {
         this.versionPrompt = versionPrompt;
     }
 
-    /**
-     * Constructor por defecto para producción.
-     */
     public AuditoriaService(OllamaClient ollamaClient) {
         this(ollamaClient, "data/cortana.db",
                 "qwen2.5-coder:7b-instruct-q4_K_M", "fase4-v1");
@@ -121,10 +117,6 @@ public class AuditoriaService {
 
     // ============================================================
     // MÉTODOS DEL CONTRATO
-    // - descubrirArchivosJava(): ✅ Implementado (Fase 4.4.1)
-    // - auditarArchivo(): ✅ Implementado (Fase 4.4.2)
-    // - guardarInforme(): ✅ Implementado (Fase 4.4.3)
-    // - auditarProyecto(): ✅ Implementado (Fase 4.4.4)
     // ============================================================
 
     public List<Path> descubrirArchivosJava(Path directorio) throws AuditoriaException {
@@ -168,8 +160,6 @@ public class AuditoriaService {
 
                 @Override
                 public FileVisitResult visitFileFailed(Path file, IOException exc) throws IOException {
-                    // Abortar ante cualquier fallo de visita.
-                    // No podemos garantizar una auditoría completa si hay rutas inaccesibles.
                     throw new IOException("No se pudo acceder a '" + file
                             + "'. La auditoría se detiene para evitar resultados parciales. Causa: "
                             + exc.getMessage(), exc);
@@ -208,7 +198,7 @@ public class AuditoriaService {
         try {
             contenido = Files.readString(archivoJava, java.nio.charset.StandardCharsets.UTF_8);
         } catch (IOException e) {
-            throw new AuditoriaException("No se pudo leer el archivo: " + e.getMessage(), e);
+            throw new AuditoriaException("[ERROR_IO] No se pudo leer el archivo: " + e.getMessage(), e);
         }
 
         if (contenido.isBlank()) {
@@ -220,12 +210,15 @@ public class AuditoriaService {
         InformeAuditoria informe;
         try {
             informe = ollamaClient.auditarCodigo(contenido);
+        } catch (OllamaConnectionException e) {
+            throw new AuditoriaException("[COMUNICACIÓN] " + e.getMessage(), e);
+        } catch (OllamaValidationException e) {
+            throw new AuditoriaException("[VALIDACIÓN] " + e.getMessage(), e);
         } catch (IOException e) {
-            throw new AuditoriaException("Error al comunicar con Ollama: " + e.getMessage(), e);
+            throw new AuditoriaException("[ERROR_IO] " + e.getMessage(), e);
         } catch (InterruptedException e) {
-            // CRÍTICO: restaurar el estado de interrupción del hilo
             Thread.currentThread().interrupt();
-            throw new AuditoriaException("La auditoría fue interrumpida: " + e.getMessage(), e);
+            throw new AuditoriaException("[INTERRUPCIÓN] La auditoría fue interrumpida: " + e.getMessage(), e);
         }
 
         return new ResultadoArchivo(archivoJava, hash, null, informe);
@@ -262,22 +255,10 @@ public class AuditoriaService {
 
         } catch (java.sql.SQLException e) {
             throw new AuditoriaException("Error al persistir el informe o abrir la base de datos: " + e.getMessage(), e);
-        } 
+        }
     }
 
-    /**
-     * Orquesta el proceso completo de auditoría de un proyecto.
-     * 
-     * Política de fallos:
-     * - Si un archivo individual falla, se registra en errores y se continúa.
-     * - Si el directorio no se puede leer, se aborta todo (AuditoriaException).
-     * - Si se detecta interrupción del hilo, se aborta inmediatamente y se
-     *   restaura el flag de interrupción.
-     * - Si se acumulan 2+ errores de conexión con Ollama, se aborta para evitar
-     *   repetir intentos inútiles contra un servidor caído.
-     */
     public ResultadoProyecto auditarProyecto(Path directorioProyecto) throws AuditoriaException {
-        // Paso 1: descubrir archivos (si esto falla, aborta todo)
         List<Path> archivos = descubrirArchivosJava(directorioProyecto);
 
         List<ResultadoArchivo> resultados = new ArrayList<>();
@@ -285,42 +266,36 @@ public class AuditoriaService {
         int erroresConexionConsecutivos = 0;
 
         for (Path archivo : archivos) {
-            // Verificar interrupción antes de cada archivo
             if (Thread.currentThread().isInterrupted()) {
-                Thread.currentThread().interrupt(); // mantener flag
+                Thread.currentThread().interrupt();
                 throw new AuditoriaException("La auditoría del proyecto fue cancelada por interrupción");
             }
 
             try {
-                // Paso 2: auditar
                 ResultadoArchivo resultado = auditarArchivo(archivo);
-                // Paso 3: guardar
                 resultado = guardarInforme(resultado);
                 resultados.add(resultado);
-                erroresConexionConsecutivos = 0; // resetear contador en éxito
+                erroresConexionConsecutivos = 0;
 
             } catch (AuditoriaException e) {
-                // Detectar interrupción propagada desde auditarArchivo()
                 if (Thread.currentThread().isInterrupted()) {
-                    Thread.currentThread().interrupt(); // mantener flag
+                    Thread.currentThread().interrupt();
                     throw new AuditoriaException(
-                        "La auditoría del proyecto fue cancelada por interrupción", e);
+                            "La auditoría del proyecto fue cancelada por interrupción", e);
                 }
 
-                // Detectar errores de conexión
                 if (esErrorDeConexion(e)) {
                     erroresConexionConsecutivos++;
                     if (erroresConexionConsecutivos >= 2) {
                         throw new AuditoriaException(
-                            "Ollama no está disponible tras " + erroresConexionConsecutivos 
-                            + " intentos. Deteniendo la auditoría. "
-                            + "Verifica que el servidor esté ejecutándose.", e);
+                                "Ollama no está disponible tras " + erroresConexionConsecutivos
+                                + " intentos. Deteniendo la auditoría. "
+                                + "Verifica que el servidor esté ejecutándose.", e);
                     }
                 } else {
-                    erroresConexionConsecutivos = 0; // resetear si no es error de conexión
+                    erroresConexionConsecutivos = 0;
                 }
 
-                // Registrar el error individual y continuar
                 errores.add(new ErrorArchivo(archivo, e.getMessage()));
             }
         }
@@ -329,14 +304,13 @@ public class AuditoriaService {
                 modeloUsado, versionPrompt);
     }
 
-    /**
-     * Detecta si una AuditoriaException corresponde a un fallo de conexión con Ollama.
-     */
     private boolean esErrorDeConexion(AuditoriaException e) {
         String mensaje = e.getMessage() == null ? "" : e.getMessage().toLowerCase();
-        return mensaje.contains("no se pudo conectar")
+        return mensaje.contains("[comunicación]")
+                || mensaje.contains("no se pudo conectar")
                 || mensaje.contains("connection refused")
-                || mensaje.contains("connectexception");
+                || mensaje.contains("connectexception")
+                || mensaje.contains("timed out");
     }
 
     // ============================================================

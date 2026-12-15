@@ -15,6 +15,7 @@ import java.net.URI;
 import java.net.http.HttpClient;
 import java.net.http.HttpRequest;
 import java.net.http.HttpResponse;
+import java.net.http.HttpTimeoutException;
 import java.time.Duration;
 import java.util.ArrayList;
 import java.util.List;
@@ -51,7 +52,7 @@ public class OllamaClient {
 
         HttpRequest request = HttpRequest.newBuilder()
                 .uri(URI.create(baseURI + "/api/generate"))
-                .timeout(Duration.ofMinutes(3))
+                .timeout(Duration.ofMinutes(5))
                 .header("Content-Type", "application/json")
                 .POST(HttpRequest.BodyPublishers.ofString(
                         gson.toJson(requestBody)))
@@ -64,30 +65,41 @@ public class OllamaClient {
             );
 
             if (response.statusCode() != 200) {
-                throw new IOException(
-                        "Error HTTP: " + response.statusCode()
-                        + "\nRespuesta: " + response.body()
+                throw new OllamaConnectionException(
+                        "Ollama respondió con código HTTP " + response.statusCode()
                 );
             }
 
             return parseOllamaResponse(response.body());
 
+        } catch (HttpTimeoutException e) {
+            throw new OllamaConnectionException(
+                    "Ollama no respondió dentro del tiempo límite (5 min). " +
+                    "El archivo puede ser demasiado grande para el modelo actual.", e);
         } catch (ConnectException e) {
-            throw new IOException(
-                    "No se pudo conectar con Ollama en "
-                    + baseURI + ". ¿Está ejecutándose?",
-                    e
-            );
+            throw new OllamaConnectionException(
+                    "No se pudo conectar con Ollama en " + baseURI + ". ¿Está ejecutándose?", e);
         }
     }
 
     public InformeAuditoria auditarCodigo(String codigoJava) throws IOException, InterruptedException {
+        // PUNTO 3: prompt reforzado con lista explícita de severidades
         String prompt = """
                 Eres Cortana, un sistema experto de auditoría de código Java.
                 Analiza el siguiente código y responde ÚNICAMENTE con un objeto JSON válido.
                 No incluyas markdown (```json), ni texto explicativo fuera del JSON.
-                Usa EXACTAMENTE estos nombres de campos (sin tildes, en minúsculas):
                 
+                REGLAS ESTRICTAS DE FORMATO:
+                - Usa EXACTAMENTE estos nombres de campos (sin tildes, en minúsculas).
+                - El campo "severidad" DEBE ser exactamente una de estas cuatro palabras en mayúsculas:
+                  CRÍTICO, ALTO, MEDIO, BAJO.
+                - NO uses sinónimos ni otras palabras como: MENOR, MODERADO, SEVERO, CRÍTICA, INFO, URGENTE.
+                - Si no estás seguro de la severidad, usa MEDIO.
+                - "puntuacion" debe ser un entero entre 0 y 100.
+                - "linea" debe ser un entero >= 0.
+                - "resumen", "descripcion" y "recomendacion" no pueden estar vacíos.
+                
+                ESTRUCTURA OBLIGATORIA:
                 {
                   "puntuacion": 0,
                   "resumen": "texto",
@@ -113,7 +125,7 @@ public class OllamaClient {
 
         HttpRequest request = HttpRequest.newBuilder()
                 .uri(URI.create(baseURI + "/api/generate"))
-                .timeout(Duration.ofMinutes(3))
+                .timeout(Duration.ofMinutes(5))
                 .header("Content-Type", "application/json")
                 .POST(HttpRequest.BodyPublishers.ofString(gson.toJson(requestBody)))
                 .build();
@@ -122,115 +134,119 @@ public class OllamaClient {
             HttpResponse<String> response = httpClient.send(request, HttpResponse.BodyHandlers.ofString());
             
             if (response.statusCode() != 200) {
-                throw new IOException("Error al auditar. Código HTTP: " + response.statusCode());
+                throw new OllamaConnectionException(
+                        "Ollama respondió con código HTTP " + response.statusCode());
             }
             
             return validarYParsearInforme(response.body());
             
+        } catch (HttpTimeoutException e) {
+            throw new OllamaConnectionException(
+                    "Ollama no respondió dentro del tiempo límite (5 min).", e);
         } catch (ConnectException e) {
-            throw new IOException("No se pudo conectar con Ollama. ¿Está el servidor ejecutándose?", e);
+            throw new OllamaConnectionException(
+                    "No se pudo conectar con Ollama. ¿Está el servidor ejecutándose?", e);
         }
     }
 
     InformeAuditoria validarYParsearInforme(String jsonRaw) throws IOException {
+        JsonObject apiResponse;
         try {
-            JsonObject apiResponse = gson.fromJson(jsonRaw, JsonObject.class);
-            
-            if (apiResponse == null || !apiResponse.has("response") || apiResponse.get("response").isJsonNull()) {
-                throw new IOException("La respuesta de Ollama no contiene el campo 'response'. Respuesta cruda: " + jsonRaw);
-            }
-            
-            String jsonInterno = apiResponse.get("response").getAsString();
-            
-            String cleanJson = jsonInterno.trim()
-                    .replaceAll("^```json\\s*", "")
-                    .replaceAll("\\s*```$", "")
-                    .trim();
-            
-            return parsearInformeEstricto(cleanJson);
-            
+            apiResponse = gson.fromJson(jsonRaw, JsonObject.class);
         } catch (JsonSyntaxException e) {
-            throw new IOException("La IA devolvió un JSON malformado. Causa: " + e.getMessage(), e);
+            throw new OllamaValidationException(
+                    "La respuesta de Ollama no es un JSON válido: " + e.getMessage(), e);
         }
+        
+        if (apiResponse == null || !apiResponse.has("response") || apiResponse.get("response").isJsonNull()) {
+            throw new OllamaValidationException(
+                    "La respuesta de Ollama no contiene el campo 'response'.");
+        }
+        
+        String jsonInterno = apiResponse.get("response").getAsString();
+        
+        String cleanJson = jsonInterno.trim()
+                .replaceAll("^```json\\s*", "")
+                .replaceAll("\\s*```$", "")
+                .trim();
+        
+        return parsearInformeEstricto(cleanJson);
     }
 
     InformeAuditoria parsearInformeEstricto(String cleanJson) throws IOException {
         JsonObject root;
-        
         try {
             root = gson.fromJson(cleanJson, JsonObject.class);
         } catch (JsonSyntaxException e) {
-            throw new IOException("El JSON está malformado y no se puede parsear. Causa: " + e.getMessage(), e);
+            throw new OllamaValidationException(
+                    "El JSON interno de la IA está malformado: " + e.getMessage(), e);
         }
         
         if (root == null) {
-            throw new IOException("El JSON interno es nulo tras el parseo.");
+            throw new OllamaValidationException("El JSON interno es nulo tras el parseo.");
         }
 
-        // Validación de campos obligatorios
         if (!root.has("puntuacion")) {
-            throw new IOException("Falta el campo obligatorio 'puntuacion'.");
+            throw new OllamaValidationException("Falta el campo obligatorio 'puntuacion'.");
         }
         if (!root.has("resumen")) {
-            throw new IOException("Falta el campo obligatorio 'resumen'.");
+            throw new OllamaValidationException("Falta el campo obligatorio 'resumen'.");
         }
         if (!root.has("hallazgos")) {
-            throw new IOException("Falta el campo obligatorio 'hallazgos'.");
+            throw new OllamaValidationException("Falta el campo obligatorio 'hallazgos'.");
         }
 
-        // Validación de tipos
         if (!root.get("puntuacion").isJsonPrimitive() || !root.get("puntuacion").getAsJsonPrimitive().isNumber()) {
-            throw new IOException("El campo 'puntuacion' debe ser un número.");
+            throw new OllamaValidationException("El campo 'puntuacion' debe ser un número.");
         }
         if (!root.get("resumen").isJsonPrimitive() || !root.get("resumen").getAsJsonPrimitive().isString()) {
-            throw new IOException("El campo 'resumen' debe ser un string.");
+            throw new OllamaValidationException("El campo 'resumen' debe ser un string.");
         }
         if (!root.get("hallazgos").isJsonArray()) {
-            throw new IOException("El campo 'hallazgos' debe ser un arreglo.");
+            throw new OllamaValidationException("El campo 'hallazgos' debe ser un arreglo.");
         }
 
-        // Validación de rango de puntuación
         int puntuacion = root.get("puntuacion").getAsInt();
         if (puntuacion < 0 || puntuacion > 100) {
-            throw new IOException("La puntuación está fuera del rango permitido (0-100). Valor recibido: " + puntuacion);
+            throw new OllamaValidationException(
+                    "La puntuación está fuera del rango permitido (0-100). Valor recibido: " + puntuacion);
         }
 
-        // Validación de resumen no vacío
         String resumen = root.get("resumen").getAsString();
         if (resumen.trim().isEmpty()) {
-            throw new IOException("El campo 'resumen' no puede estar vacío.");
+            throw new OllamaValidationException("El campo 'resumen' no puede estar vacío.");
         }
 
-        // Parsear hallazgos con validación estricta
         List<Hallazgo> hallazgos = new ArrayList<>();
         JsonArray arrayHallazgos = root.getAsJsonArray("hallazgos");
         
         for (int i = 0; i < arrayHallazgos.size(); i++) {
             JsonElement item = arrayHallazgos.get(i);
             if (!item.isJsonObject()) {
-                throw new IOException("El hallazgo en índice " + i + " no es un objeto JSON válido.");
+                throw new OllamaValidationException(
+                        "El hallazgo en índice " + i + " no es un objeto JSON válido.");
             }
             JsonObject h = item.getAsJsonObject();
             
-            // Validar severidad (debe ser uno de los valores permitidos)
             String severidad = getStr(h, null, "severidad", "severity");
             if (severidad == null || !SEVERIDADES_PERMITIDAS.contains(severidad.toUpperCase())) {
-                throw new IOException("El hallazgo en índice " + i + " tiene una severidad inválida: '" + severidad + "'. Debe ser CRÍTICO, ALTO, MEDIO o BAJO.");
+                throw new OllamaValidationException(
+                        "El hallazgo en índice " + i + " tiene una severidad inválida: '" + severidad 
+                        + "'. Debe ser CRÍTICO, ALTO, MEDIO o BAJO.");
             }
             
-            // Validar línea (entero no negativo)
             int linea = getIntEstricto(h, i, "linea", "line");
             
-            // Validar descripción (no vacía)
             String descripcion = getStr(h, null, "descripcion", "description");
             if (descripcion == null || descripcion.trim().isEmpty()) {
-                throw new IOException("El hallazgo en índice " + i + " tiene una descripción vacía.");
+                throw new OllamaValidationException(
+                        "El hallazgo en índice " + i + " tiene una descripción vacía.");
             }
             
-            // Validar recomendación (no vacía)
             String recomendacion = getStr(h, null, "recomendacion", "recommendation");
             if (recomendacion == null || recomendacion.trim().isEmpty()) {
-                throw new IOException("El hallazgo en índice " + i + " tiene una recomendación vacía.");
+                throw new OllamaValidationException(
+                        "El hallazgo en índice " + i + " tiene una recomendación vacía.");
             }
             
             hallazgos.add(new Hallazgo(severidad.toUpperCase(), linea, descripcion, recomendacion));
@@ -245,7 +261,7 @@ public class OllamaClient {
 
             if (jsonObject == null || !jsonObject.has("response") || !jsonObject.has("eval_count") || !jsonObject.has("done")
                     || jsonObject.get("response").isJsonNull() || jsonObject.get("eval_count").isJsonNull() || jsonObject.get("done").isJsonNull()) {
-                throw new IOException("La respuesta de Ollama está incompleta.");
+                throw new OllamaValidationException("La respuesta de Ollama está incompleta.");
             }
 
             String text = jsonObject.get("response").getAsString();
@@ -255,13 +271,10 @@ public class OllamaClient {
             return new OllamaResponse(text, tokens, isDone);
 
         } catch (JsonParseException | IllegalStateException e) {
-            throw new IOException("No se pudo interpretar el JSON de Ollama.", e);
+            throw new OllamaValidationException("No se pudo interpretar el JSON de Ollama.", e);
         }
     }
 
-    /**
-     * Extrae un string del JSON. Devuelve null si no se encuentra o no es válido.
-     */
     private String getStr(JsonObject obj, String defaultValue, String... keys) {
         for (String key : keys) {
             if (obj.has(key) && obj.get(key).isJsonPrimitive() && obj.get(key).getAsJsonPrimitive().isString()) {
@@ -271,26 +284,24 @@ public class OllamaClient {
         return defaultValue;
     }
 
-    /**
-     * Extrae un entero del JSON.
-     * Si el campo NO existe: devuelve 0 (la IA puede no conocer la línea exacta).
-     * Si el campo EXISTE pero no es número válido o es negativo: lanza IOException.
-     */
     private int getIntEstricto(JsonObject obj, int indiceHallazgo, String... keys) throws IOException {
         for (String key : keys) {
             if (obj.has(key)) {
                 JsonElement element = obj.get(key);
                 if (!element.isJsonPrimitive() || !element.getAsJsonPrimitive().isNumber()) {
-                    throw new IOException("El hallazgo en índice " + indiceHallazgo + " tiene el campo '" + key + "' con un valor no numérico.");
+                    throw new OllamaValidationException(
+                            "El hallazgo en índice " + indiceHallazgo + " tiene el campo '" + key 
+                            + "' con un valor no numérico.");
                 }
                 int valor = element.getAsInt();
                 if (valor < 0) {
-                    throw new IOException("El hallazgo en índice " + indiceHallazgo + " tiene el campo '" + key + "' con valor negativo: " + valor);
+                    throw new OllamaValidationException(
+                            "El hallazgo en índice " + indiceHallazgo + " tiene el campo '" + key 
+                            + "' con valor negativo: " + valor);
                 }
                 return valor;
             }
         }
-        // Si ningún campo existe, devolvemos 0 como valor por defecto aceptable
         return 0;
     }
 }

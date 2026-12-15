@@ -25,7 +25,6 @@ import java.io.File;
 import java.nio.file.Files;
 import java.nio.file.InvalidPathException;
 import java.nio.file.Path;
-import java.util.List;
 
 /**
  * Ventana principal de Cortana.
@@ -33,7 +32,7 @@ import java.util.List;
  * Fase 4.5: Integración completa con AuditoriaService y SwingWorker.
  * - El botón "Iniciar auditoría" ejecuta la auditoría en segundo plano.
  * - Los hallazgos se pintan en la JTable al terminar.
- * - Los errores se muestran en JOptionPane sin cerrar la app.
+ * - Los errores se muestran diferenciados por tipo (comunicación vs validación).
  */
 public class MainFrame extends JFrame {
 
@@ -41,11 +40,9 @@ public class MainFrame extends JFrame {
     private static final String MODELO_USADO = "qwen2.5-coder:7b-instruct-q4_K_M";
     private static final String VERSION_PROMPT = "fase4-v1";
 
-    // --- Componentes de la sección "Proyecto" ---
     private final JTextField txtRutaProyecto = new JTextField(30);
     private final JButton btnExaminar = new JButton("Examinar...");
 
-    // --- Componentes de la tabla de hallazgos ---
     private final DefaultTableModel modeloTabla = new DefaultTableModel(
             new Object[]{"Archivo", "Severidad", "Línea", "Descripción"}, 0) {
         @Override
@@ -55,18 +52,12 @@ public class MainFrame extends JFrame {
     };
     private final javax.swing.JTable tablaHallazgos = new javax.swing.JTable(modeloTabla);
 
-    // --- Componentes del panel de detalles ---
     private final JTextArea txtDetalles = new JTextArea(5, 40);
 
-    // --- Componentes de control y estado ---
     private final JButton btnIniciarAuditoria = new JButton("Iniciar auditoría");
     private final JLabel lblEstado = new JLabel("Estado: Esperando proyecto...");
 
-    // --- Ruta seleccionada (validada) ---
     private Path rutaProyectoSeleccionada;
-
-    // --- Servicio de auditoría ---
-    private AuditoriaService servicio;
 
     public MainFrame() {
         super("Cortana - Auditor de Código Java");
@@ -81,7 +72,6 @@ public class MainFrame extends JFrame {
     private void initComponents() {
         setLayout(new BorderLayout(8, 8));
 
-        // === BARRA SUPERIOR: Selección de proyecto ===
         JPanel panelProyecto = new JPanel(new FlowLayout(FlowLayout.LEFT, 8, 8));
         panelProyecto.setBorder(BorderFactory.createTitledBorder("Proyecto a auditar"));
         panelProyecto.add(new JLabel("Ruta:"));
@@ -89,7 +79,6 @@ public class MainFrame extends JFrame {
         panelProyecto.add(btnExaminar);
         add(panelProyecto, BorderLayout.NORTH);
 
-        // === ZONA CENTRAL: Tabla + Detalles ===
         tablaHallazgos.setSelectionMode(javax.swing.ListSelectionModel.SINGLE_SELECTION);
         tablaHallazgos.setFillsViewportHeight(true);
         JScrollPane scrollTabla = new JScrollPane(tablaHallazgos);
@@ -106,7 +95,6 @@ public class MainFrame extends JFrame {
         splitPane.setResizeWeight(0.7);
         add(splitPane, BorderLayout.CENTER);
 
-        // === BARRA INFERIOR: Estado + Botón ===
         JToolBar barraInferior = new JToolBar();
         barraInferior.setFloatable(false);
         barraInferior.setLayout(new FlowLayout(FlowLayout.LEFT, 16, 4));
@@ -136,7 +124,6 @@ public class MainFrame extends JFrame {
             }
         });
 
-        // FASE 4.5: Evento del botón "Iniciar auditoría"
         btnIniciarAuditoria.addActionListener(e -> iniciarAuditoria());
     }
 
@@ -211,16 +198,12 @@ public class MainFrame extends JFrame {
         }
     }
 
-    /**
-     * FASE 4.5: Inicia la auditoría en segundo plano usando SwingWorker.
-     */
     private void iniciarAuditoria() {
         if (rutaProyectoSeleccionada == null) {
             mostrarError("Selecciona un directorio válido antes de auditar.");
             return;
         }
 
-        // Deshabilitar controles durante la auditoría
         btnIniciarAuditoria.setEnabled(false);
         btnExaminar.setEnabled(false);
         txtRutaProyecto.setEditable(false);
@@ -228,11 +211,9 @@ public class MainFrame extends JFrame {
         modeloTabla.setRowCount(0);
         txtDetalles.setText("");
 
-        // Crear el servicio
         OllamaClient cliente = new OllamaClient("http://localhost:11434", MODELO_USADO);
-        servicio = new AuditoriaService(cliente, DB_PATH, MODELO_USADO, VERSION_PROMPT);
+        AuditoriaService servicio = new AuditoriaService(cliente, DB_PATH, MODELO_USADO, VERSION_PROMPT);
 
-        // SwingWorker para ejecutar en segundo plano
         SwingWorker<AuditoriaService.ResultadoProyecto, Void> worker = 
             new SwingWorker<>() {
                 private AuditoriaService.AuditoriaException error;
@@ -249,7 +230,6 @@ public class MainFrame extends JFrame {
 
                 @Override
                 protected void done() {
-                    // Restaurar controles
                     btnIniciarAuditoria.setEnabled(true);
                     btnExaminar.setEnabled(true);
                     txtRutaProyecto.setEditable(true);
@@ -283,11 +263,7 @@ public class MainFrame extends JFrame {
         worker.execute();
     }
 
-    /**
-     * FASE 4.5: Muestra los resultados en la tabla y actualiza el estado.
-     */
     private void mostrarResultados(AuditoriaService.ResultadoProyecto resultado) {
-        // Pintar hallazgos en la tabla
         for (AuditoriaService.ResultadoArchivo ra : resultado.resultados()) {
             for (com.cortana.modelo.Hallazgo h : ra.informe().hallazgos()) {
                 modeloTabla.addRow(new Object[]{
@@ -299,7 +275,6 @@ public class MainFrame extends JFrame {
             }
         }
 
-        // Actualizar estado
         int totalHallazgos = resultado.resultados().stream()
             .mapToInt(ra -> ra.informe().hallazgos().size())
             .sum();
@@ -312,16 +287,44 @@ public class MainFrame extends JFrame {
         );
         lblEstado.setText(mensaje);
 
-        // Si hubo errores, mostrar resumen
         if (resultado.tieneErrores()) {
-            StringBuilder sb = new StringBuilder();
-            sb.append("La auditoría terminó con errores:\n\n");
+            StringBuilder sbErroresComunicacion = new StringBuilder();
+            StringBuilder sbErroresValidacion = new StringBuilder();
+            StringBuilder sbOtrosErrores = new StringBuilder();
+            
             for (AuditoriaService.ErrorArchivo ea : resultado.errores()) {
-                sb.append("• ").append(ea.archivo().getFileName()).append(": ").append(ea.mensaje()).append("\n");
+                String mensajeError = ea.mensaje();
+                if (mensajeError.startsWith("[COMUNICACIÓN]")) {
+                    sbErroresComunicacion.append("• ").append(ea.archivo().getFileName())
+                        .append(": ").append(mensajeError.substring("[COMUNICACIÓN] ".length())).append("\n");
+                } else if (mensajeError.startsWith("[VALIDACIÓN]")) {
+                    sbErroresValidacion.append("• ").append(ea.archivo().getFileName())
+                        .append(": ").append(mensajeError.substring("[VALIDACIÓN] ".length())).append("\n");
+                } else {
+                    sbOtrosErrores.append("• ").append(ea.archivo().getFileName())
+                        .append(": ").append(mensajeError).append("\n");
+                }
             }
+            
+            StringBuilder resumen = new StringBuilder();
+            if (sbErroresComunicacion.length() > 0) {
+                resumen.append("FALLOS DE COMUNICACIÓN CON OLLAMA\n");
+                resumen.append("El servidor no respondió o no estaba disponible:\n");
+                resumen.append(sbErroresComunicacion).append("\n");
+            }
+            if (sbErroresValidacion.length() > 0) {
+                resumen.append("RESPUESTAS QUE NO CUMPLEN EL CONTRATO\n");
+                resumen.append("Ollama respondió, pero su salida no es válida:\n");
+                resumen.append(sbErroresValidacion).append("\n");
+            }
+            if (sbOtrosErrores.length() > 0) {
+                resumen.append("OTROS ERRORES\n");
+                resumen.append(sbOtrosErrores);
+            }
+            
             JOptionPane.showMessageDialog(
                 this,
-                sb.toString(),
+                resumen.toString().trim(),
                 "Errores en la auditoría",
                 JOptionPane.WARNING_MESSAGE
             );
@@ -346,8 +349,6 @@ public class MainFrame extends JFrame {
                 JOptionPane.WARNING_MESSAGE
         );
     }
-
-    // --- Getters para tests ---
 
     public Path getRutaProyectoSeleccionada() {
         return rutaProyectoSeleccionada;
