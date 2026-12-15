@@ -3,9 +3,14 @@ package com.cortana.service;
 import com.cortana.business.OllamaClient;
 import com.cortana.modelo.InformeAuditoria;
 
+import java.io.IOException;
+import java.io.UncheckedIOException;
+import java.nio.file.Files;
 import java.nio.file.Path;
 import java.util.List;
 import java.util.Objects;
+import java.util.stream.Collectors;
+import java.util.stream.Stream;
 
 /**
  * Intermediario entre la interfaz gráfica y las capas de negocio/persistencia.
@@ -137,10 +142,32 @@ public class AuditoriaService {
      * @throws AuditoriaException si no hay archivos Java o no se puede leer
      */
     public List<Path> descubrirArchivosJava(Path directorio) throws AuditoriaException {
-        // TODO Fase 4.4: implementar con Files.walk() + filtro .java
-        throw new UnsupportedOperationException(
-            "descubrirArchivosJava() se implementará en Fase 4.4"
-        );
+        // Validación previa
+        if (directorio == null) {
+            throw new AuditoriaException("El directorio no puede ser nulo");
+        }
+        if (!Files.exists(directorio)) {
+            throw new AuditoriaException("El directorio no existe: " + directorio);
+        }
+        if (!Files.isDirectory(directorio)) {
+            throw new AuditoriaException("La ruta no es un directorio: " + directorio);
+        }
+
+        List<Path> archivosJava;
+        try (Stream<Path> stream = Files.walk(directorio)) {
+            archivosJava = stream
+                    .filter(Files::isRegularFile)
+                    .filter(p -> p.toString().endsWith(".java"))
+                    .collect(Collectors.toList());
+        } catch (IOException | UncheckedIOException e) {
+            throw new AuditoriaException("No se pudo leer el directorio: " + e.getMessage(), e);
+        }
+
+        if (archivosJava.isEmpty()) {
+            throw new AuditoriaException("El directorio no contiene archivos Java: " + directorio);
+        }
+
+        return archivosJava;
     }
 
     /**

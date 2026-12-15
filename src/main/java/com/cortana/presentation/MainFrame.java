@@ -172,7 +172,7 @@ public class MainFrame extends JFrame {
         rutaProyectoSeleccionada = directorio;
         txtRutaProyecto.setText(directorio.toString());
         btnIniciarAuditoria.setEnabled(true);
-        lblEstado.setText("Estado: Directorio seleccionado ");
+        lblEstado.setText("Estado: Directorio seleccionado");
         
         // Limpiar tabla y detalles de auditorías anteriores
         modeloTabla.setRowCount(0);
