@@ -151,48 +151,36 @@ public class MainFrame extends JFrame {
         }
     }
 
-    /**
+   /**
      * Valida el directorio seleccionado desde el JFileChooser.
-     * P4 (CORREGIDO): captura también UncheckedIOException.
+     * 
+     * CORRECCIÓN: Ya no ejecuta Files.walk() en el EDT.
+     * Solo valida existencia y tipo de directorio.
+     * El conteo de archivos Java se hará en segundo plano con SwingWorker (Fase 4.4).
      */
     private void procesarDirectorioSeleccionado(Path directorio) {
+        // Validación 1: existe
         if (!Files.exists(directorio)) {
             mostrarError("La ruta seleccionada no existe:\n" + directorio);
             return;
         }
 
+        // Validación 2: es un directorio
         if (!Files.isDirectory(directorio)) {
             mostrarError("La ruta seleccionada no es un directorio:\n" + directorio);
             return;
         }
 
-        // P4: capturamos tanto IOException como UncheckedIOException
-        long cantidadJava;
-        try (Stream<Path> stream = Files.walk(directorio)) {
-            cantidadJava = stream
-                    .filter(Files::isRegularFile)
-                    .filter(p -> p.toString().endsWith(".java"))
-                    .count();
-        } catch (IOException | UncheckedIOException e) {
-            mostrarError("No se pudo leer el directorio (posibles problemas de permisos):\n" + e.getMessage());
-            return;
-        }
-
-        if (cantidadJava == 0) {
-            mostrarError("El directorio no contiene archivos Java:\n" + directorio);
-            return;
-        }
-
-        // TODO OK
+        // TODO OK: ruta válida (sin conteo síncrono)
         rutaProyectoSeleccionada = directorio;
         txtRutaProyecto.setText(directorio.toString());
         btnIniciarAuditoria.setEnabled(true);
-        lblEstado.setText("Estado: Proyecto válido (" + cantidadJava + " archivos Java detectados)");
+        lblEstado.setText("Estado: Directorio seleccionado - listo para auditar");
         
+        // Limpiar tabla y detalles de auditorías anteriores
         modeloTabla.setRowCount(0);
         txtDetalles.setText("");
     }
-
     /**
      * P1 (CORREGIDO): validación LIGERA en el EDT.
      * Solo comprueba existencia y tipo de directorio, SIN recorrer archivos.
