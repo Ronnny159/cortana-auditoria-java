@@ -421,19 +421,19 @@ public class AuditoriaServiceTest {
 
         Path enlace = tempDir.resolve("Enlace.java");
         boolean symlinkCreado = false;
-        
-        try {
-            Files.createSymbolicLink(enlace, archivoReal);
-            symlinkCreado = true;
-        } catch (UnsupportedOperationException | java.nio.file.AccessDeniedException e) {
-            // Windows sin permisos o sistema sin soporte → omitir test oficialmente
-            org.junit.Assume.assumeTrue("Enlaces simbólicos no disponibles en este entorno", false);
-        }
-
-        // Si llegamos aquí, el symlink se creó correctamente
-        org.junit.Assume.assumeTrue("El symlink no pudo crearse", symlinkCreado);
 
         try {
+            try {
+                Files.createSymbolicLink(enlace, archivoReal);
+                symlinkCreado = true;
+            } catch (UnsupportedOperationException | IOException e) {
+                // Windows sin permisos u otro fallo → omitir test oficialmente
+                org.junit.Assume.assumeTrue("Enlaces simbólicos no disponibles en este entorno: " + e.getMessage(), false);
+            }
+
+            // Si llegamos aquí, el symlink se creó correctamente
+            org.junit.Assume.assumeTrue("El symlink no pudo crearse", symlinkCreado);
+
             OllamaClientStub stub = new OllamaClientStub(
                 new InformeAuditoria(100, "OK", List.of())
             );
@@ -445,6 +445,68 @@ public class AuditoriaServiceTest {
         } catch (AuditoriaService.AuditoriaException e) {
             // Éxito: la excepción esperada fue lanzada
         } finally {
+            // SIEMPRE limpiar, incluso si el test se omitió
+            borrarRecursivamente(tempDir);
+        }
+    }
+
+    /**
+     * Stub que simula una interrupción durante la auditoría.
+     * Verifica que el hilo fue interrumpido y restaura el flag.
+     */
+    private static class OllamaClientStubInterrumpido extends OllamaClient {
+        public OllamaClientStubInterrumpido() {
+            super("http://localhost:11434", "stub-interrumpido");
+        }
+
+        @Override
+        public InformeAuditoria auditarCodigo(String codigoJava) 
+                throws java.io.IOException, InterruptedException {
+            // Simular trabajo que puede ser interrumpido
+            try {
+                Thread.sleep(5000); // Dormir 5 segundos
+            } catch (InterruptedException e) {
+                // NO restaurar el flag aquí; el servicio debe hacerlo
+                throw e;
+            }
+            return new InformeAuditoria(100, "OK", List.of());
+        }
+    }
+
+    /**
+     * Verifica que cuando Ollama lanza InterruptedException, 
+     * el servicio restaura el flag de interrupción del hilo.
+     */
+    @Test
+    public void testInterrupcionRestauraFlagDelHilo() throws Exception {
+        Path tempDir = Files.createTempDirectory("cortana-test-");
+        Path archivoJava = tempDir.resolve("Test.java");
+        Files.writeString(archivoJava, "public class Test {}", StandardCharsets.UTF_8);
+
+        try {
+            // Interrumpir el hilo actual ANTES de llamar al servicio
+            Thread.currentThread().interrupt();
+            assertTrue("El hilo debe estar interrumpido antes de la llamada", 
+                Thread.currentThread().isInterrupted());
+
+            OllamaClientStubInterrumpido stub = new OllamaClientStubInterrumpido();
+            AuditoriaService service = new AuditoriaService(stub);
+
+            try {
+                service.auditarArchivo(archivoJava);
+                fail("Debería haber lanzado AuditoriaException por interrupción");
+            } catch (AuditoriaService.AuditoriaException e) {
+                // Esperado
+                assertTrue("El mensaje debe mencionar interrupción", 
+                    e.getMessage().toLowerCase().contains("interrump"));
+            }
+
+            // VERIFICACIÓN CRÍTICA: el flag de interrupción debe seguir activo
+            assertTrue("El servicio debe restaurar el flag de interrupción del hilo", 
+                Thread.currentThread().isInterrupted());
+        } finally {
+            // Limpiar el flag para no afectar otros tests
+            Thread.interrupted();
             borrarRecursivamente(tempDir);
         }
     }

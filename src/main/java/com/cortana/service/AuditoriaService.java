@@ -206,15 +206,11 @@ public class AuditoriaService {
 
                 @Override
                 public FileVisitResult visitFileFailed(Path file, IOException exc) throws IOException {
-                    // Si falla al visitar un DIRECTORIO → abortar todo el descubrimiento
-                    if (Files.isDirectory(file)) {
-                        throw new IOException("No se pudo acceder al directorio: " + file + 
-                            ". La auditoría se detiene para evitar resultados parciales.", exc);
-                    }
-                    // Si falla un archivo individual → registrar y continuar
-                    System.err.println("[AVISO] No se pudo leer el archivo: " + file + 
-                        " (" + exc.getMessage() + "). Se omitirá.");
-                    return FileVisitResult.CONTINUE;
+                    // Abortar ante cualquier fallo de visita.
+                    // No podemos garantizar una auditoría completa si hay archivos/directorios inaccesibles.
+                    throw new IOException("No se pudo acceder a '" + file + 
+                        "'. La auditoría se detiene para evitar resultados parciales. " +
+                        "Causa: " + exc.getMessage(), exc);
                 }
             });
         } catch (IOException e) {
