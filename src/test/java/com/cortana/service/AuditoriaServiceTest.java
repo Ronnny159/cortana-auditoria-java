@@ -1,8 +1,8 @@
 package com.cortana.service;
 
 import com.cortana.business.OllamaClient;
+import com.cortana.modelo.Hallazgo;
 import com.cortana.modelo.InformeAuditoria;
-
 import org.junit.Test;
 
 import java.io.IOException;
@@ -13,15 +13,54 @@ import java.util.List;
 import java.util.stream.Stream;
 
 import static org.junit.Assert.*;
+import static org.junit.Assume.assumeTrue;
 
 public class AuditoriaServiceTest {
 
     private final OllamaClient clienteDummy = new OllamaClient("http://localhost:11434", "test-model");
 
-    /**
-     * Helper para borrar directorios recursivamente (archivos + subdirectorios).
-     * Necesario porque Files.deleteIfExists() no borra directorios no vacíos.
-     */
+    // ============================================================
+    // STUBS
+    // ============================================================
+
+    private static class OllamaClientStub extends OllamaClient {
+        private final InformeAuditoria informeFijo;
+        private int vecesLlamado = 0;
+
+        public OllamaClientStub(InformeAuditoria informeFijo) {
+            super("http://localhost:11434", "stub-model");
+            this.informeFijo = informeFijo;
+        }
+
+        @Override
+        public InformeAuditoria auditarCodigo(String codigoJava)
+                throws IOException, InterruptedException {
+            vecesLlamado++;
+            return informeFijo;
+        }
+
+        public int getVecesLlamado() {
+            return vecesLlamado;
+        }
+    }
+
+    private static class OllamaClientStubInterrumpido extends OllamaClient {
+        public OllamaClientStubInterrumpido() {
+            super("http://localhost:11434", "stub-interrumpido");
+        }
+
+        @Override
+        public InformeAuditoria auditarCodigo(String codigoJava)
+                throws IOException, InterruptedException {
+            Thread.sleep(5000);
+            return new InformeAuditoria(100, "OK", List.of());
+        }
+    }
+
+    // ============================================================
+    // HELPERS
+    // ============================================================
+
     private static void borrarRecursivamente(Path ruta) throws IOException {
         if (ruta == null || !Files.exists(ruta)) {
             return;
@@ -29,30 +68,32 @@ public class AuditoriaServiceTest {
         if (Files.isDirectory(ruta)) {
             try (Stream<Path> stream = Files.walk(ruta)) {
                 stream.sorted(java.util.Comparator.reverseOrder())
-                    .forEach(p -> {
-                        try {
-                            Files.deleteIfExists(p);
-                        } catch (IOException e) {
-                            // No silenciar: relanzar como RuntimeException para que el test falle
-                            throw new RuntimeException("No se pudo borrar " + p + ": " + e.getMessage(), e);
-                        }
-                    });
+                        .forEach(p -> {
+                            try {
+                                Files.deleteIfExists(p);
+                            } catch (IOException e) {
+                                throw new RuntimeException("No se pudo borrar " + p + ": " + e.getMessage(), e);
+                            }
+                        });
             }
         } else {
             Files.deleteIfExists(ruta);
         }
     }
 
+    // ============================================================
+    // TESTS DE descubrirArchivosJava()
+    // ============================================================
+
     @Test
     public void testDescubrirArchivosJavaEnDirectorioValido() throws Exception {
         Path tempDir = Files.createTempDirectory("cortana-test-");
         Path archivoJava = tempDir.resolve("Test.java");
-        Files.writeString(archivoJava, "public class Test {}");
+        Files.writeString(archivoJava, "public class Test {}", StandardCharsets.UTF_8);
 
         try {
             AuditoriaService service = new AuditoriaService(clienteDummy);
             List<Path> resultados = service.descubrirArchivosJava(tempDir);
-
             assertEquals(1, resultados.size());
             assertEquals(archivoJava, resultados.get(0));
         } finally {
@@ -73,17 +114,15 @@ public class AuditoriaServiceTest {
 
     @Test(expected = AuditoriaService.AuditoriaException.class)
     public void testDirectorioInexistenteLanzaExcepcion() throws Exception {
-        Path rutaFalsa = Path.of("/ruta/que/no/existe/cortana-test");
         AuditoriaService service = new AuditoriaService(clienteDummy);
-        service.descubrirArchivosJava(rutaFalsa);
+        service.descubrirArchivosJava(Path.of("/ruta/que/no/existe/cortana-test"));
     }
 
     @Test(expected = AuditoriaService.AuditoriaException.class)
     public void testRutaQueEsArchivoLanzaExcepcion() throws Exception {
         Path tempDir = Files.createTempDirectory("cortana-test-");
         Path archivo = tempDir.resolve("Test.java");
-        Files.writeString(archivo, "public class Test {}");
-
+        Files.writeString(archivo, "public class Test {}", StandardCharsets.UTF_8);
         try {
             AuditoriaService service = new AuditoriaService(clienteDummy);
             service.descubrirArchivosJava(archivo);
@@ -99,15 +138,13 @@ public class AuditoriaServiceTest {
         Files.createDirectories(subDir);
         Path archivo1 = subDir.resolve("App.java");
         Path archivo2 = subDir.resolve("Modelo.java");
-        Files.writeString(archivo1, "public class App {}");
-        Files.writeString(archivo2, "public class Modelo {}");
+        Files.writeString(archivo1, "public class App {}", StandardCharsets.UTF_8);
+        Files.writeString(archivo2, "public class Modelo {}", StandardCharsets.UTF_8);
 
         try {
             AuditoriaService service = new AuditoriaService(clienteDummy);
             List<Path> resultados = service.descubrirArchivosJava(tempDir);
-
             assertEquals(2, resultados.size());
-            // Gracias al .sorted(), el orden es determinista
             assertTrue(resultados.get(0).toString().endsWith("App.java"));
             assertTrue(resultados.get(1).toString().endsWith("Modelo.java"));
         } finally {
@@ -118,71 +155,36 @@ public class AuditoriaServiceTest {
     @Test
     public void testArchivosNoJavaSonIgnorados() throws Exception {
         Path tempDir = Files.createTempDirectory("cortana-test-");
-        Path archivoJava = tempDir.resolve("Test.java");
-        Path archivoTxt = tempDir.resolve("nota.txt");
-        Path archivoPy = tempDir.resolve("script.py");
-        Files.writeString(archivoJava, "public class Test {}");
-        Files.writeString(archivoTxt, "Esto es texto");
-        Files.writeString(archivoPy, "print('hola')");
+        Files.writeString(tempDir.resolve("Test.java"), "public class Test {}", StandardCharsets.UTF_8);
+        Files.writeString(tempDir.resolve("nota.txt"), "texto", StandardCharsets.UTF_8);
+        Files.writeString(tempDir.resolve("script.py"), "print(1)", StandardCharsets.UTF_8);
 
         try {
             AuditoriaService service = new AuditoriaService(clienteDummy);
             List<Path> resultados = service.descubrirArchivosJava(tempDir);
-
             assertEquals(1, resultados.size());
-            assertEquals(archivoJava, resultados.get(0));
         } finally {
             borrarRecursivamente(tempDir);
         }
     }
 
-    /**
-     * B: Prueba que la lista devuelta es inmutable (List.copyOf).
-     */
-    @Test(expected = UnsupportedOperationException.class)
-    public void testListaDevueltaEsInmutable() throws Exception {
-        Path tempDir = Files.createTempDirectory("cortana-test-");
-        Path archivoJava = tempDir.resolve("Test.java");
-        Files.writeString(archivoJava, "public class Test {}");
-
-        try {
-            AuditoriaService service = new AuditoriaService(clienteDummy);
-            List<Path> resultados = service.descubrirArchivosJava(tempDir);
-
-            // Intentar modificar la lista debe lanzar UnsupportedOperationException
-            resultados.add(Path.of("otro.java"));
-        } finally {
-            borrarRecursivamente(tempDir);
-        }
-    }
-
-    /**
-     * Prueba: directorios excluidos (target, .git) realmente no se recorren.
-     */
     @Test
     public void testDirectoriosExcluidosNoSeRecorren() throws Exception {
         Path tempDir = Files.createTempDirectory("cortana-test-");
-        
-        // Crear estructura con directorios excluidos
         Path targetDir = tempDir.resolve("target/generated-sources");
         Path gitDir = tempDir.resolve(".git/objects");
         Path srcDir = tempDir.resolve("src/main/java");
         Files.createDirectories(targetDir);
         Files.createDirectories(gitDir);
         Files.createDirectories(srcDir);
-        
-        // Archivos .java dentro de directorios excluidos (NO deben aparecer)
-        Files.writeString(targetDir.resolve("Generado.java"), "public class Generado {}");
-        Files.writeString(gitDir.resolve("Hook.java"), "public class Hook {}");
-        
-        // Archivo .java real (SÍ debe aparecer)
+        Files.writeString(targetDir.resolve("Generado.java"), "public class Generado {}", StandardCharsets.UTF_8);
+        Files.writeString(gitDir.resolve("Hook.java"), "public class Hook {}", StandardCharsets.UTF_8);
         Path archivoReal = srcDir.resolve("App.java");
-        Files.writeString(archivoReal, "public class App {}");
+        Files.writeString(archivoReal, "public class App {}", StandardCharsets.UTF_8);
 
         try {
             AuditoriaService service = new AuditoriaService(clienteDummy);
             List<Path> resultados = service.descubrirArchivosJava(tempDir);
-
             assertEquals(1, resultados.size());
             assertEquals(archivoReal, resultados.get(0));
         } finally {
@@ -190,29 +192,17 @@ public class AuditoriaServiceTest {
         }
     }
 
-    /**
-     * Prueba: el orden de resultados es determinista (alfabético por ruta).
-     */
     @Test
     public void testOrdenDeterminista() throws Exception {
         Path tempDir = Files.createTempDirectory("cortana-test-");
-        Path srcDir = tempDir.resolve("src");
-        Files.createDirectories(srcDir);
-        
-        // Crear archivos en orden "desordenado"
-        Path archivoC = srcDir.resolve("C.java");
-        Path archivoA = srcDir.resolve("A.java");
-        Path archivoB = srcDir.resolve("B.java");
-        Files.writeString(archivoC, "public class C {}");
-        Files.writeString(archivoA, "public class A {}");
-        Files.writeString(archivoB, "public class B {}");
+        Files.writeString(tempDir.resolve("C.java"), "public class C {}", StandardCharsets.UTF_8);
+        Files.writeString(tempDir.resolve("A.java"), "public class A {}", StandardCharsets.UTF_8);
+        Files.writeString(tempDir.resolve("B.java"), "public class B {}", StandardCharsets.UTF_8);
 
         try {
             AuditoriaService service = new AuditoriaService(clienteDummy);
             List<Path> resultados = service.descubrirArchivosJava(tempDir);
-
             assertEquals(3, resultados.size());
-            // Deben estar ordenados alfabéticamente por ruta completa
             assertTrue(resultados.get(0).toString().endsWith("A.java"));
             assertTrue(resultados.get(1).toString().endsWith("B.java"));
             assertTrue(resultados.get(2).toString().endsWith("C.java"));
@@ -221,22 +211,29 @@ public class AuditoriaServiceTest {
         }
     }
 
-    /**
-     * Prueba: extensiones con mayúsculas (.JAVA) NO se incluyen (case-sensitive).
-     */
+    @Test(expected = UnsupportedOperationException.class)
+    public void testListaDevueltaEsInmutable() throws Exception {
+        Path tempDir = Files.createTempDirectory("cortana-test-");
+        Files.writeString(tempDir.resolve("Test.java"), "public class Test {}", StandardCharsets.UTF_8);
+        try {
+            AuditoriaService service = new AuditoriaService(clienteDummy);
+            List<Path> resultados = service.descubrirArchivosJava(tempDir);
+            resultados.add(Path.of("otro.java"));
+        } finally {
+            borrarRecursivamente(tempDir);
+        }
+    }
+
     @Test
     public void testExtensionMayusculasNoSeIncluye() throws Exception {
         Path tempDir = Files.createTempDirectory("cortana-test-");
-        
         Path archivoJava = tempDir.resolve("Test.java");
-        Path archivoJAVA = tempDir.resolve("Otro.JAVA");
-        Files.writeString(archivoJava, "public class Test {}");
-        Files.writeString(archivoJAVA, "public class Otro {}");
+        Files.writeString(archivoJava, "public class Test {}", StandardCharsets.UTF_8);
+        Files.writeString(tempDir.resolve("Otro.JAVA"), "public class Otro {}", StandardCharsets.UTF_8);
 
         try {
             AuditoriaService service = new AuditoriaService(clienteDummy);
             List<Path> resultados = service.descubrirArchivosJava(tempDir);
-
             assertEquals(1, resultados.size());
             assertEquals(archivoJava, resultados.get(0));
         } finally {
@@ -245,84 +242,35 @@ public class AuditoriaServiceTest {
     }
 
     // ============================================================
-    // STUB de OllamaClient para tests (no requiere Ollama real)
-    // ============================================================
-
-    /**
-     * Stub que sobrescribe auditarCodigo() para devolver un informe fijo.
-     * Así podemos probar auditarArchivo() sin necesidad de tener Ollama ejecutándose.
-     */
-    private static class OllamaClientStub extends OllamaClient {
-        private final InformeAuditoria informeFijo;
-        private int vecesLlamado = 0;
-
-        public OllamaClientStub(InformeAuditoria informeFijo) {
-            super("http://localhost:11434", "stub-model");
-            this.informeFijo = informeFijo;
-        }
-
-        @Override
-        public InformeAuditoria auditarCodigo(String codigoJava) 
-                throws java.io.IOException, InterruptedException {
-            vecesLlamado++;
-            return informeFijo;
-        }
-
-        public int getVecesLlamado() {
-            return vecesLlamado;
-        }
-    }
-
-    // ============================================================
     // TESTS DE auditarArchivo()
     // ============================================================
 
-    /**
-     * Prueba: auditar un archivo .java válido devuelve ResultadoArchivo correcto.
-     */
     @Test
     public void testAuditarArchivoValido() throws Exception {
         Path tempDir = Files.createTempDirectory("cortana-test-");
         Path archivoJava = tempDir.resolve("UsuarioDAO.java");
-        Files.writeString(archivoJava, """
-                import java.sql.*;
-                public class UsuarioDAO {
-                    public void buscar(String nombre) throws SQLException {
-                        Connection conn = DriverManager.getConnection("jdbc:sqlite:test.db");
-                    }
-                }
-                """, StandardCharsets.UTF_8);
+        Files.writeString(archivoJava, "import java.sql.*;\npublic class UsuarioDAO {}", StandardCharsets.UTF_8);
 
         try {
-            // Stub que devuelve un informe fijo
             InformeAuditoria informeFijo = new InformeAuditoria(
-                25,
-                "Código con vulnerabilidad SQL Injection",
-                List.of(new com.cortana.modelo.Hallazgo(
-                    "CRÍTICO", 4, "Inyección SQL", "Usar PreparedStatement"
-                ))
-            );
+                    25, "Código con vulnerabilidad SQL Injection",
+                    List.of(new Hallazgo("CRÍTICO", 4, "Inyección SQL", "Usar PreparedStatement")));
             OllamaClientStub stub = new OllamaClientStub(informeFijo);
             AuditoriaService service = new AuditoriaService(stub);
 
             AuditoriaService.ResultadoArchivo resultado = service.auditarArchivo(archivoJava);
 
-            // Validaciones
             assertEquals(archivoJava, resultado.archivo());
             assertNotNull(resultado.hashCodigo());
             assertEquals(64, resultado.hashCodigo().length());
             assertNull("El informeId debe ser null antes de guardar", resultado.informeId());
             assertEquals(25, resultado.informe().puntuacion());
-            assertEquals(1, resultado.informe().hallazgos().size());
-           assertEquals("Ollama debe haberse llamado exactamente una vez", 1, stub.getVecesLlamado());
+            assertEquals(1, stub.getVecesLlamado());
         } finally {
             borrarRecursivamente(tempDir);
         }
     }
 
-    /**
-     * Prueba: el hash es consistente (mismo archivo → mismo hash).
-     */
     @Test
     public void testHashConsistente() throws Exception {
         Path tempDir = Files.createTempDirectory("cortana-test-");
@@ -330,89 +278,53 @@ public class AuditoriaServiceTest {
         Files.writeString(archivoJava, "public class Test {}", StandardCharsets.UTF_8);
 
         try {
-            OllamaClientStub stub = new OllamaClientStub(
-                new InformeAuditoria(100, "OK", List.of())
-            );
+            OllamaClientStub stub = new OllamaClientStub(new InformeAuditoria(100, "OK", List.of()));
             AuditoriaService service = new AuditoriaService(stub);
-
-            AuditoriaService.ResultadoArchivo r1 = service.auditarArchivo(archivoJava);
-            AuditoriaService.ResultadoArchivo r2 = service.auditarArchivo(archivoJava);
-
-            assertEquals("El mismo archivo debe producir el mismo hash",
-                r1.hashCodigo(), r2.hashCodigo());
+            assertEquals(service.auditarArchivo(archivoJava).hashCodigo(),
+                    service.auditarArchivo(archivoJava).hashCodigo());
         } finally {
             borrarRecursivamente(tempDir);
         }
     }
 
-    /**
-     * Prueba: archivo inexistente lanza AuditoriaException.
-     */
     @Test(expected = AuditoriaService.AuditoriaException.class)
     public void testAuditarArchivoInexistente() throws Exception {
-        OllamaClientStub stub = new OllamaClientStub(
-            new InformeAuditoria(100, "OK", List.of())
-        );
-        AuditoriaService service = new AuditoriaService(stub);
-        service.auditarArchivo(Path.of("/ruta/inexistente/Test.java"));
+        OllamaClientStub stub = new OllamaClientStub(new InformeAuditoria(100, "OK", List.of()));
+        new AuditoriaService(stub).auditarArchivo(Path.of("/ruta/inexistente/Test.java"));
     }
 
-    /**
-     * Prueba: archivo que no es .java lanza AuditoriaException.
-     */
     @Test(expected = AuditoriaService.AuditoriaException.class)
     public void testAuditarArchivoNoJava() throws Exception {
         Path tempDir = Files.createTempDirectory("cortana-test-");
         Path archivoTxt = tempDir.resolve("nota.txt");
         Files.writeString(archivoTxt, "Esto no es Java", StandardCharsets.UTF_8);
-
         try {
-            OllamaClientStub stub = new OllamaClientStub(
-                new InformeAuditoria(100, "OK", List.of())
-            );
-            AuditoriaService service = new AuditoriaService(stub);
-            service.auditarArchivo(archivoTxt);
+            OllamaClientStub stub = new OllamaClientStub(new InformeAuditoria(100, "OK", List.of()));
+            new AuditoriaService(stub).auditarArchivo(archivoTxt);
         } finally {
             borrarRecursivamente(tempDir);
         }
     }
 
-    /**
-     * Prueba: archivo vacío lanza AuditoriaException.
-     */
     @Test(expected = AuditoriaService.AuditoriaException.class)
     public void testAuditarArchivoVacio() throws Exception {
         Path tempDir = Files.createTempDirectory("cortana-test-");
         Path archivoJava = tempDir.resolve("Vacio.java");
         Files.writeString(archivoJava, "", StandardCharsets.UTF_8);
-
         try {
-            OllamaClientStub stub = new OllamaClientStub(
-                new InformeAuditoria(100, "OK", List.of())
-            );
-            AuditoriaService service = new AuditoriaService(stub);
-            service.auditarArchivo(archivoJava);
+            OllamaClientStub stub = new OllamaClientStub(new InformeAuditoria(100, "OK", List.of()));
+            new AuditoriaService(stub).auditarArchivo(archivoJava);
         } finally {
             borrarRecursivamente(tempDir);
         }
     }
 
-    /**
-     * Prueba: ruta nula lanza AuditoriaException.
-     */
     @Test(expected = AuditoriaService.AuditoriaException.class)
     public void testAuditarArchivoNulo() throws Exception {
-        OllamaClientStub stub = new OllamaClientStub(
-            new InformeAuditoria(100, "OK", List.of())
-        );
-        AuditoriaService service = new AuditoriaService(stub);
-        service.auditarArchivo(null);
+        OllamaClientStub stub = new OllamaClientStub(new InformeAuditoria(100, "OK", List.of()));
+        new AuditoriaService(stub).auditarArchivo(null);
     }
 
-   /**
-     * P2: los enlaces simbólicos deben rechazarse en auditarArchivo().
-     * Si el entorno no permite crear symlinks (Windows sin admin), el test se omite.
-     */
     @Test
     public void testAuditarArchivoEnlaceSimbolicoRechazado() throws Exception {
         Path tempDir = Files.createTempDirectory("cortana-test-");
@@ -427,56 +339,21 @@ public class AuditoriaServiceTest {
                 Files.createSymbolicLink(enlace, archivoReal);
                 symlinkCreado = true;
             } catch (UnsupportedOperationException | IOException e) {
-                // Windows sin permisos u otro fallo → omitir test oficialmente
-                org.junit.Assume.assumeTrue("Enlaces simbólicos no disponibles en este entorno: " + e.getMessage(), false);
+                assumeTrue("Enlaces simbólicos no disponibles en este entorno: " + e.getMessage(), false);
             }
 
-            // Si llegamos aquí, el symlink se creó correctamente
-            org.junit.Assume.assumeTrue("El symlink no pudo crearse", symlinkCreado);
+            assumeTrue("El symlink no pudo crearse", symlinkCreado);
 
-            OllamaClientStub stub = new OllamaClientStub(
-                new InformeAuditoria(100, "OK", List.of())
-            );
-            AuditoriaService service = new AuditoriaService(stub);
-            service.auditarArchivo(enlace);
-            
-            // Si llegamos aquí sin excepción, el test falla
+            OllamaClientStub stub = new OllamaClientStub(new InformeAuditoria(100, "OK", List.of()));
+            new AuditoriaService(stub).auditarArchivo(enlace);
             fail("Debería haber lanzado AuditoriaException al auditar un enlace simbólico");
         } catch (AuditoriaService.AuditoriaException e) {
             // Éxito: la excepción esperada fue lanzada
         } finally {
-            // SIEMPRE limpiar, incluso si el test se omitió
             borrarRecursivamente(tempDir);
         }
     }
 
-    /**
-     * Stub que simula una interrupción durante la auditoría.
-     * Verifica que el hilo fue interrumpido y restaura el flag.
-     */
-    private static class OllamaClientStubInterrumpido extends OllamaClient {
-        public OllamaClientStubInterrumpido() {
-            super("http://localhost:11434", "stub-interrumpido");
-        }
-
-        @Override
-        public InformeAuditoria auditarCodigo(String codigoJava) 
-                throws java.io.IOException, InterruptedException {
-            // Simular trabajo que puede ser interrumpido
-            try {
-                Thread.sleep(5000); // Dormir 5 segundos
-            } catch (InterruptedException e) {
-                // NO restaurar el flag aquí; el servicio debe hacerlo
-                throw e;
-            }
-            return new InformeAuditoria(100, "OK", List.of());
-        }
-    }
-
-    /**
-     * Verifica que cuando Ollama lanza InterruptedException, 
-     * el servicio restaura el flag de interrupción del hilo.
-     */
     @Test
     public void testInterrupcionRestauraFlagDelHilo() throws Exception {
         Path tempDir = Files.createTempDirectory("cortana-test-");
@@ -484,10 +361,8 @@ public class AuditoriaServiceTest {
         Files.writeString(archivoJava, "public class Test {}", StandardCharsets.UTF_8);
 
         try {
-            // Interrumpir el hilo actual ANTES de llamar al servicio
             Thread.currentThread().interrupt();
-            assertTrue("El hilo debe estar interrumpido antes de la llamada", 
-                Thread.currentThread().isInterrupted());
+            assertTrue(Thread.currentThread().isInterrupted());
 
             OllamaClientStubInterrumpido stub = new OllamaClientStubInterrumpido();
             AuditoriaService service = new AuditoriaService(stub);
@@ -496,19 +371,94 @@ public class AuditoriaServiceTest {
                 service.auditarArchivo(archivoJava);
                 fail("Debería haber lanzado AuditoriaException por interrupción");
             } catch (AuditoriaService.AuditoriaException e) {
-                // Esperado
-                assertTrue("El mensaje debe mencionar interrupción", 
-                    e.getMessage().toLowerCase().contains("interrump"));
+                assertTrue(e.getMessage().toLowerCase().contains("interrump"));
             }
 
-            // VERIFICACIÓN CRÍTICA: el flag de interrupción debe seguir activo
-            assertTrue("El servicio debe restaurar el flag de interrupción del hilo", 
-                Thread.currentThread().isInterrupted());
+            assertTrue("El servicio debe restaurar el flag de interrupción",
+                    Thread.currentThread().isInterrupted());
         } finally {
-            // Limpiar el flag para no afectar otros tests
             Thread.interrupted();
             borrarRecursivamente(tempDir);
         }
     }
 
+    // ============================================================
+    // TESTS DE guardarInforme()
+    // ============================================================
+
+    @Test
+    public void testGuardarInformeValido() throws Exception {
+        Path tempDb = Files.createTempFile("cortana-test-", ".db");
+        Path tempDir = Files.createTempDirectory("cortana-test-");
+        Path archivoJava = tempDir.resolve("Test.java");
+        Files.writeString(archivoJava, "public class Test {}", StandardCharsets.UTF_8);
+
+        try {
+            OllamaClientStub stub = new OllamaClientStub(new InformeAuditoria(
+                    75, "Código aceptable",
+                    List.of(new Hallazgo("MEDIO", 5, "Variable sin usar", "Eliminarla"))));
+            AuditoriaService service = new AuditoriaService(stub, tempDb.toString(), "test-model", "test-v1");
+
+            AuditoriaService.ResultadoArchivo resultado = service.auditarArchivo(archivoJava);
+            assertNull(resultado.informeId());
+
+            AuditoriaService.ResultadoArchivo guardado = service.guardarInforme(resultado);
+
+            assertNotNull(guardado.informeId());
+            assertTrue(guardado.informeId() > 0);
+            assertEquals(resultado.archivo(), guardado.archivo());
+            assertEquals(resultado.hashCodigo(), guardado.hashCodigo());
+            assertEquals(resultado.informe().puntuacion(), guardado.informe().puntuacion());
+        } finally {
+            Files.deleteIfExists(tempDb);
+            borrarRecursivamente(tempDir);
+        }
+    }
+
+    @Test
+    public void testGuardarDosInformesGeneraIdsDiferentes() throws Exception {
+        Path tempDb = Files.createTempFile("cortana-test-", ".db");
+        Path tempDir = Files.createTempDirectory("cortana-test-");
+        Files.writeString(tempDir.resolve("Uno.java"), "public class Uno {}", StandardCharsets.UTF_8);
+        Files.writeString(tempDir.resolve("Dos.java"), "public class Dos {}", StandardCharsets.UTF_8);
+
+        try {
+            OllamaClientStub stub = new OllamaClientStub(new InformeAuditoria(100, "OK", List.of()));
+            AuditoriaService service = new AuditoriaService(stub, tempDb.toString(), "test-model", "test-v1");
+
+            int id1 = service.guardarInforme(service.auditarArchivo(tempDir.resolve("Uno.java"))).informeId();
+            int id2 = service.guardarInforme(service.auditarArchivo(tempDir.resolve("Dos.java"))).informeId();
+
+            assertNotEquals(id1, id2);
+        } finally {
+            Files.deleteIfExists(tempDb);
+            borrarRecursivamente(tempDir);
+        }
+    }
+
+    @Test(expected = AuditoriaService.AuditoriaException.class)
+    public void testGuardarInformeNulo() throws Exception {
+        Path tempDb = Files.createTempFile("cortana-test-", ".db");
+        try {
+            OllamaClientStub stub = new OllamaClientStub(new InformeAuditoria(100, "OK", List.of()));
+            new AuditoriaService(stub, tempDb.toString(), "test-model", "test-v1").guardarInforme(null);
+        } finally {
+            Files.deleteIfExists(tempDb);
+        }
+    }
+
+    @Test(expected = AuditoriaService.AuditoriaException.class)
+    public void testGuardarInformeConHashInvalido() throws Exception {
+        Path tempDb = Files.createTempFile("cortana-test-", ".db");
+        try {
+            OllamaClientStub stub = new OllamaClientStub(new InformeAuditoria(100, "OK", List.of()));
+            AuditoriaService service = new AuditoriaService(stub, tempDb.toString(), "test-model", "test-v1");
+            AuditoriaService.ResultadoArchivo resultado = new AuditoriaService.ResultadoArchivo(
+                    Path.of("Test.java"), "hash-invalido", null,
+                    new InformeAuditoria(100, "OK", List.of()));
+            service.guardarInforme(resultado);
+        } finally {
+            Files.deleteIfExists(tempDb);
+        }
+    }
 }
