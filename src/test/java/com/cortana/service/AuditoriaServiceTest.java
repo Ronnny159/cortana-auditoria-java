@@ -26,13 +26,14 @@ public class AuditoriaServiceTest {
         if (Files.isDirectory(ruta)) {
             try (Stream<Path> stream = Files.walk(ruta)) {
                 stream.sorted(java.util.Comparator.reverseOrder())
-                      .forEach(p -> {
-                          try {
-                              Files.deleteIfExists(p);
-                          } catch (IOException e) {
-                              // Silenciar errores de borrado en tests
-                          }
-                      });
+                    .forEach(p -> {
+                        try {
+                            Files.deleteIfExists(p);
+                        } catch (IOException e) {
+                            // No silenciar: relanzar como RuntimeException para que el test falle
+                            throw new RuntimeException("No se pudo borrar " + p + ": " + e.getMessage(), e);
+                        }
+                    });
             }
         } else {
             Files.deleteIfExists(ruta);
@@ -127,6 +128,26 @@ public class AuditoriaServiceTest {
 
             assertEquals(1, resultados.size());
             assertEquals(archivoJava, resultados.get(0));
+        } finally {
+            borrarRecursivamente(tempDir);
+        }
+    }
+
+    /**
+     * B: Prueba que la lista devuelta es inmutable (List.copyOf).
+     */
+    @Test(expected = UnsupportedOperationException.class)
+    public void testListaDevueltaEsInmutable() throws Exception {
+        Path tempDir = Files.createTempDirectory("cortana-test-");
+        Path archivoJava = tempDir.resolve("Test.java");
+        Files.writeString(archivoJava, "public class Test {}");
+
+        try {
+            AuditoriaService service = new AuditoriaService(clienteDummy);
+            List<Path> resultados = service.descubrirArchivosJava(tempDir);
+
+            // Intentar modificar la lista debe lanzar UnsupportedOperationException
+            resultados.add(Path.of("otro.java"));
         } finally {
             borrarRecursivamente(tempDir);
         }

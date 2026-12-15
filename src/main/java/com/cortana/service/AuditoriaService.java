@@ -9,6 +9,7 @@ import java.nio.file.Files;
 import java.nio.file.Path;
 import java.util.List;
 import java.util.Objects;
+import java.util.Set;
 import java.util.stream.Collectors;
 import java.util.stream.Stream;
 
@@ -132,14 +133,24 @@ public class AuditoriaService {
     }
 
     // ============================================================
-    // MÉTODOS DEL CONTRATO (aún sin implementación real)
+    // MÉTODOS DEL CONTRATO
+    // - descubrirArchivosJava(): ✅ Implementado (Fase 4.4.1)
+    // - auditarArchivo(): ⏳ Pendiente (Fase 4.4.2)
+    // - guardarInforme(): ⏳ Pendiente (Fase 4.4.3)
+    // - auditarProyecto(): ⏳ Pendiente (Fase 4.4.4)
     // ============================================================
 
-    /**
-     * Valida que el directorio contenga archivos Java auditables.
+   /**
+     * Descubre todos los archivos .java en el directorio y sus subdirectorios.
      * 
-     * @return lista de rutas de archivos .java encontrados
-     * @throws AuditoriaException si no hay archivos Java o no se puede leer
+     * Política de exclusiones:
+     * - Se excluyen enlaces simbólicos (para limitar el análisis al contenido real del proyecto).
+     * - Se excluyen directorios generados automáticamente: target, build, out, .git, node_modules.
+     * - Se excluyen archivos .java generados (ej: target/generated-sources).
+     * 
+     * @param directorio ruta del proyecto Java
+     * @return lista inmutable y ordenada de archivos .java encontrados
+     * @throws AuditoriaException si el directorio es nulo, no existe, no es directorio, o no contiene .java
      */
     public List<Path> descubrirArchivosJava(Path directorio) throws AuditoriaException {
         // Validación previa
@@ -153,14 +164,30 @@ public class AuditoriaService {
             throw new AuditoriaException("La ruta no es un directorio: " + directorio);
         }
 
+        // C: Directorios a excluir (generados automáticamente o de control de versiones)
+        Set<String> directoriosExcluidos = Set.of(
+            "target", "build", "out", ".git", "node_modules", ".idea", ".vscode"
+        );
+
         List<Path> archivosJava;
         try (Stream<Path> stream = Files.walk(directorio)) {
             archivosJava = stream
                     .filter(Files::isRegularFile)
-                    // C: Excluir enlaces simbólicos para limitar el análisis al contenido real del proyecto
+                    // Excluir enlaces simbólicos
                     .filter(p -> !Files.isSymbolicLink(p))
+                    // Excluir archivos dentro de directorios generados
+                    .filter(p -> {
+                        Path rutaRelativa = directorio.relativize(p);
+                        // Verificar si algún segmento de la ruta es un directorio excluido
+                        for (Path segmento : rutaRelativa) {
+                            if (directoriosExcluidos.contains(segmento.toString())) {
+                                return false;
+                            }
+                        }
+                        return true;
+                    })
                     .filter(p -> p.toString().endsWith(".java"))
-                    // A: Orden determinista para reproducibilidad de pruebas y resultados
+                    // Orden determinista
                     .sorted()
                     .collect(Collectors.toList());
         } catch (IOException | UncheckedIOException e) {
@@ -171,7 +198,7 @@ public class AuditoriaService {
             throw new AuditoriaException("El directorio no contiene archivos Java: " + directorio);
         }
 
-        // B: Lista inmutable para evitar modificaciones accidentales desde fuera
+        // Lista inmutable
         return List.copyOf(archivosJava);
     }
 
