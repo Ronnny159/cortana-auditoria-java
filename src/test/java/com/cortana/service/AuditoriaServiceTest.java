@@ -152,4 +152,92 @@ public class AuditoriaServiceTest {
             borrarRecursivamente(tempDir);
         }
     }
+
+    /**
+     * Prueba: directorios excluidos (target, .git) realmente no se recorren.
+     */
+    @Test
+    public void testDirectoriosExcluidosNoSeRecorren() throws Exception {
+        Path tempDir = Files.createTempDirectory("cortana-test-");
+        
+        // Crear estructura con directorios excluidos
+        Path targetDir = tempDir.resolve("target/generated-sources");
+        Path gitDir = tempDir.resolve(".git/objects");
+        Path srcDir = tempDir.resolve("src/main/java");
+        Files.createDirectories(targetDir);
+        Files.createDirectories(gitDir);
+        Files.createDirectories(srcDir);
+        
+        // Archivos .java dentro de directorios excluidos (NO deben aparecer)
+        Files.writeString(targetDir.resolve("Generado.java"), "public class Generado {}");
+        Files.writeString(gitDir.resolve("Hook.java"), "public class Hook {}");
+        
+        // Archivo .java real (SÍ debe aparecer)
+        Path archivoReal = srcDir.resolve("App.java");
+        Files.writeString(archivoReal, "public class App {}");
+
+        try {
+            AuditoriaService service = new AuditoriaService(clienteDummy);
+            List<Path> resultados = service.descubrirArchivosJava(tempDir);
+
+            assertEquals(1, resultados.size());
+            assertEquals(archivoReal, resultados.get(0));
+        } finally {
+            borrarRecursivamente(tempDir);
+        }
+    }
+
+    /**
+     * Prueba: el orden de resultados es determinista (alfabético por ruta).
+     */
+    @Test
+    public void testOrdenDeterminista() throws Exception {
+        Path tempDir = Files.createTempDirectory("cortana-test-");
+        Path srcDir = tempDir.resolve("src");
+        Files.createDirectories(srcDir);
+        
+        // Crear archivos en orden "desordenado"
+        Path archivoC = srcDir.resolve("C.java");
+        Path archivoA = srcDir.resolve("A.java");
+        Path archivoB = srcDir.resolve("B.java");
+        Files.writeString(archivoC, "public class C {}");
+        Files.writeString(archivoA, "public class A {}");
+        Files.writeString(archivoB, "public class B {}");
+
+        try {
+            AuditoriaService service = new AuditoriaService(clienteDummy);
+            List<Path> resultados = service.descubrirArchivosJava(tempDir);
+
+            assertEquals(3, resultados.size());
+            // Deben estar ordenados alfabéticamente por ruta completa
+            assertTrue(resultados.get(0).toString().endsWith("A.java"));
+            assertTrue(resultados.get(1).toString().endsWith("B.java"));
+            assertTrue(resultados.get(2).toString().endsWith("C.java"));
+        } finally {
+            borrarRecursivamente(tempDir);
+        }
+    }
+
+    /**
+     * Prueba: extensiones con mayúsculas (.JAVA) NO se incluyen (case-sensitive).
+     */
+    @Test
+    public void testExtensionMayusculasNoSeIncluye() throws Exception {
+        Path tempDir = Files.createTempDirectory("cortana-test-");
+        
+        Path archivoJava = tempDir.resolve("Test.java");
+        Path archivoJAVA = tempDir.resolve("Otro.JAVA");
+        Files.writeString(archivoJava, "public class Test {}");
+        Files.writeString(archivoJAVA, "public class Otro {}");
+
+        try {
+            AuditoriaService service = new AuditoriaService(clienteDummy);
+            List<Path> resultados = service.descubrirArchivosJava(tempDir);
+
+            assertEquals(1, resultados.size());
+            assertEquals(archivoJava, resultados.get(0));
+        } finally {
+            borrarRecursivamente(tempDir);
+        }
+    }
 }

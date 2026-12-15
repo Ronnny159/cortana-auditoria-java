@@ -5,8 +5,13 @@ import com.cortana.modelo.InformeAuditoria;
 
 import java.io.IOException;
 import java.io.UncheckedIOException;
+import java.nio.file.FileVisitResult;
 import java.nio.file.Files;
 import java.nio.file.Path;
+import java.nio.file.SimpleFileVisitor;
+import java.nio.file.attribute.BasicFileAttributes;
+import java.util.ArrayList;
+import java.util.Collections;
 import java.util.List;
 import java.util.Objects;
 import java.util.Set;
@@ -145,8 +150,11 @@ public class AuditoriaService {
      * 
      * Política de exclusiones:
      * - Se excluyen enlaces simbólicos (para limitar el análisis al contenido real del proyecto).
-     * - Se excluyen directorios generados automáticamente: target, build, out, .git, node_modules.
+     * - Se excluyen directorios generados automáticamente: target, build, out, .git, node_modules, .idea, .vscode.
      * - Se excluyen archivos .java generados (ej: target/generated-sources).
+     * 
+     * Optimización de rendimiento:
+     * - Usa Files.walkFileTree() con SKIP_SUBTREE para evitar recorrer directorios excluidos.
      * 
      * @param directorio ruta del proyecto Java
      * @return lista inmutable y ordenada de archivos .java encontrados
@@ -164,33 +172,44 @@ public class AuditoriaService {
             throw new AuditoriaException("La ruta no es un directorio: " + directorio);
         }
 
-        // C: Directorios a excluir (generados automáticamente o de control de versiones)
+        // Directorios a excluir (generados automáticamente o de control de versiones)
         Set<String> directoriosExcluidos = Set.of(
             "target", "build", "out", ".git", "node_modules", ".idea", ".vscode"
         );
 
-        List<Path> archivosJava;
-        try (Stream<Path> stream = Files.walk(directorio)) {
-            archivosJava = stream
-                    .filter(Files::isRegularFile)
+        List<Path> archivosJava = new ArrayList<>();
+
+        try {
+            Files.walkFileTree(directorio, new SimpleFileVisitor<>() {
+                @Override
+                public FileVisitResult preVisitDirectory(Path dir, BasicFileAttributes attrs) throws IOException {
+                    // Si el directorio actual (no el raíz) está en la lista de excluidos, saltarlo
+                    if (!dir.equals(directorio) && directoriosExcluidos.contains(dir.getFileName().toString())) {
+                        return FileVisitResult.SKIP_SUBTREE;
+                    }
+                    return FileVisitResult.CONTINUE;
+                }
+
+                @Override
+                public FileVisitResult visitFile(Path file, BasicFileAttributes attrs) throws IOException {
                     // Excluir enlaces simbólicos
-                    .filter(p -> !Files.isSymbolicLink(p))
-                    // Excluir archivos dentro de directorios generados
-                    .filter(p -> {
-                        Path rutaRelativa = directorio.relativize(p);
-                        // Verificar si algún segmento de la ruta es un directorio excluido
-                        for (Path segmento : rutaRelativa) {
-                            if (directoriosExcluidos.contains(segmento.toString())) {
-                                return false;
-                            }
-                        }
-                        return true;
-                    })
-                    .filter(p -> p.toString().endsWith(".java"))
-                    // Orden determinista
-                    .sorted()
-                    .collect(Collectors.toList());
-        } catch (IOException | UncheckedIOException e) {
+                    if (Files.isSymbolicLink(file)) {
+                        return FileVisitResult.CONTINUE;
+                    }
+                    // Solo archivos .java (case-sensitive)
+                    if (file.toString().endsWith(".java")) {
+                        archivosJava.add(file);
+                    }
+                    return FileVisitResult.CONTINUE;
+                }
+
+                @Override
+                public FileVisitResult visitFileFailed(Path file, IOException exc) throws IOException {
+                    // Si no se puede leer un archivo/directorio (ej: sin permisos), continuar
+                    return FileVisitResult.CONTINUE;
+                }
+            });
+        } catch (IOException e) {
             throw new AuditoriaException("No se pudo leer el directorio: " + e.getMessage(), e);
         }
 
@@ -198,7 +217,8 @@ public class AuditoriaService {
             throw new AuditoriaException("El directorio no contiene archivos Java: " + directorio);
         }
 
-        // Lista inmutable
+        // Orden determinista + lista inmutable
+        Collections.sort(archivosJava);
         return List.copyOf(archivosJava);
     }
 
