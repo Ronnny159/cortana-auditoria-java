@@ -1,13 +1,11 @@
 package com.cortana.service;
 
 import com.cortana.business.OllamaClient;
-import com.cortana.modelo.Hallazgo;
 import com.cortana.modelo.InformeAuditoria;
 
 import java.nio.file.Path;
-import java.util.ArrayList;
-import java.util.Collections;
 import java.util.List;
+import java.util.Objects;
 
 /**
  * Intermediario entre la interfaz gráfica y las capas de negocio/persistencia.
@@ -24,21 +22,34 @@ import java.util.List;
  */
 public class AuditoriaService {
 
-    private final OllamaClient ollamaClient;
-    private final String dbPath;
-    private final String modeloUsado;
-    private final String versionPrompt;
+        private final OllamaClient ollamaClient;
+        private final String dbPath;
+        private final String modeloUsado;
+        private final String versionPrompt;
 
-    /**
-     * Constructor con inyección de dependencias (P3 corregido).
-     * 
-     * @param ollamaClient cliente para comunicarse con Ollama
-     * @param dbPath ruta de la base de datos SQLite (permite tests con BD temporal)
-     * @param modeloUsado nombre del modelo (para trazabilidad)
-     * @param versionPrompt versión del prompt (para trazabilidad)
-     */
-    public AuditoriaService(OllamaClient ollamaClient, String dbPath, 
+        /**
+         * Constructor con inyección de dependencias.
+         * P2 (CORREGIDO): validación estricta de argumentos obligatorios.
+         */
+        public AuditoriaService(OllamaClient ollamaClient, String dbPath, 
                             String modeloUsado, String versionPrompt) {
+        // Validación primero
+        Objects.requireNonNull(ollamaClient, "OllamaClient no puede ser nulo");
+        Objects.requireNonNull(dbPath, "dbPath no puede ser nulo");
+        Objects.requireNonNull(modeloUsado, "modeloUsado no puede ser nulo");
+        Objects.requireNonNull(versionPrompt, "versionPrompt no puede ser nulo");
+        
+        if (dbPath.isBlank()) {
+            throw new IllegalArgumentException("dbPath no puede estar vacío");
+        }
+        if (modeloUsado.isBlank()) {
+            throw new IllegalArgumentException("modeloUsado no puede estar vacío");
+        }
+        if (versionPrompt.isBlank()) {
+            throw new IllegalArgumentException("versionPrompt no puede estar vacío");
+        }
+        
+        // Asignación única
         this.ollamaClient = ollamaClient;
         this.dbPath = dbPath;
         this.modeloUsado = modeloUsado;
@@ -54,22 +65,23 @@ public class AuditoriaService {
     }
 
     // ============================================================
-    // MODELOS DE RESULTADO (P1 corregido: Opción A - un informe por archivo)
+    // MODELOS DE RESULTADO
     // ============================================================
 
     /**
      * Resultado de auditar un único archivo Java.
+     * P1 (CORREGIDO): informeId es Integer (nullable) porque se asigna tras guardar en BD.
      */
     public record ResultadoArchivo(
         Path archivo,
         String hashCodigo,
-        int informeId,
+        Integer informeId,
         InformeAuditoria informe
     ) {}
 
     /**
      * Resultado consolidado de auditar un proyecto completo.
-     * Contiene una lista de resultados por archivo + lista de errores.
+     * P3 (CORREGIDO): listas protegidas con List.copyOf() en el compact constructor.
      */
     public record ResultadoProyecto(
         Path directorio,
@@ -78,6 +90,11 @@ public class AuditoriaService {
         String modelo,
         String versionPrompt
     ) {
+        public ResultadoProyecto {
+            resultados = List.copyOf(resultados);
+            errores = List.copyOf(errores);
+        }
+
         public int totalArchivosProcesados() {
             return resultados.size();
         }
@@ -110,7 +127,7 @@ public class AuditoriaService {
     }
 
     // ============================================================
-    // MÉTODOS DEL CONTRATO (P2: aún sin implementación real)
+    // MÉTODOS DEL CONTRATO (aún sin implementación real)
     // ============================================================
 
     /**
@@ -130,7 +147,7 @@ public class AuditoriaService {
      * Audita un único archivo Java y devuelve el resultado completo.
      * 
      * @param archivoJava ruta del archivo .java
-     * @return resultado con hash, informe y (futuro) ID de BD
+     * @return resultado con hash e informe (informeId será null hasta guardar)
      * @throws AuditoriaException si falla la lectura, el análisis o el parseo
      */
     public ResultadoArchivo auditarArchivo(Path archivoJava) throws AuditoriaException {
@@ -138,7 +155,7 @@ public class AuditoriaService {
         // 1. Leer contenido del archivo
         // 2. Calcular hash con HashUtil.sha256()
         // 3. Llamar a OllamaClient.auditarCodigo()
-        // 4. Devolver ResultadoArchivo (sin informeId todavía, se asigna al guardar)
+        // 4. Devolver ResultadoArchivo con informeId = null
         throw new UnsupportedOperationException(
             "auditarArchivo() se implementará en Fase 4.4"
         );
@@ -148,7 +165,7 @@ public class AuditoriaService {
      * Guarda un informe en la base de datos SQLite y actualiza el ResultadoArchivo con el ID.
      * 
      * @param resultado resultado de auditar un archivo (se actualiza con el informeId)
-     * @return ResultadoArchivo con el informeId asignado
+     * @return nuevo ResultadoArchivo con el informeId asignado
      * @throws AuditoriaException si falla la persistencia
      */
     public ResultadoArchivo guardarInforme(ResultadoArchivo resultado) throws AuditoriaException {
@@ -165,12 +182,14 @@ public class AuditoriaService {
     /**
      * Orquesta el proceso completo de auditoría de un proyecto.
      * 
-     * Política de fallos: si un archivo falla, se registra en errores y se continúa
-     * con los demás. No se detiene toda la auditoría por un archivo problemático.
+     * Política de fallos:
+     * - Si un archivo falla al analizarse o guardarse → registrar en errores y continuar.
+     * - Si el directorio no se puede leer → detener todo (AuditoriaException).
+     * - Si Ollama está apagado → detectar al principio y detener (evitar cientos de errores idénticos).
      * 
      * @param directorioProyecto ruta del proyecto Java
      * @return resultado consolidado con éxitos y fallos
-     * @throws AuditoriaException si falla un paso crítico (ej: no se puede leer el directorio)
+     * @throws AuditoriaException si falla un paso crítico
      */
     public ResultadoProyecto auditarProyecto(Path directorioProyecto) throws AuditoriaException {
         // TODO Fase 4.4:
