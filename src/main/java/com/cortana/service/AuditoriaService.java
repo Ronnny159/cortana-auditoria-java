@@ -271,8 +271,10 @@ public class AuditoriaService {
      * Política de fallos:
      * - Si un archivo individual falla, se registra en errores y se continúa.
      * - Si el directorio no se puede leer, se aborta todo (AuditoriaException).
-     * - Si el PRIMER archivo falla por error de conexión con Ollama, se aborta
-     *   (evita repetir cientos de errores idénticos).
+     * - Si se detecta interrupción del hilo, se aborta inmediatamente y se
+     *   restaura el flag de interrupción.
+     * - Si se acumulan 2+ errores de conexión con Ollama, se aborta para evitar
+     *   repetir intentos inútiles contra un servidor caído.
      */
     public ResultadoProyecto auditarProyecto(Path directorioProyecto) throws AuditoriaException {
         // Paso 1: descubrir archivos (si esto falla, aborta todo)
@@ -280,29 +282,46 @@ public class AuditoriaService {
 
         List<ResultadoArchivo> resultados = new ArrayList<>();
         List<ErrorArchivo> errores = new ArrayList<>();
-
-        boolean primerArchivo = true;
+        int erroresConexionConsecutivos = 0;
 
         for (Path archivo : archivos) {
+            // Verificar interrupción antes de cada archivo
+            if (Thread.currentThread().isInterrupted()) {
+                Thread.currentThread().interrupt(); // mantener flag
+                throw new AuditoriaException("La auditoría del proyecto fue cancelada por interrupción");
+            }
+
             try {
                 // Paso 2: auditar
                 ResultadoArchivo resultado = auditarArchivo(archivo);
                 // Paso 3: guardar
                 resultado = guardarInforme(resultado);
                 resultados.add(resultado);
-                primerArchivo = false;
+                erroresConexionConsecutivos = 0; // resetear contador en éxito
 
             } catch (AuditoriaException e) {
-                // Si el primer archivo falla por problema de conexión, abortar todo
-                if (primerArchivo && esErrorDeConexion(e)) {
+                // Detectar interrupción propagada desde auditarArchivo()
+                if (Thread.currentThread().isInterrupted()) {
+                    Thread.currentThread().interrupt(); // mantener flag
                     throw new AuditoriaException(
-                            "Ollama no está disponible. Deteniendo la auditoría del proyecto. "
-                                    + "Verifica que el servidor esté ejecutándose. Causa: "
-                                    + e.getMessage(), e);
+                        "La auditoría del proyecto fue cancelada por interrupción", e);
                 }
-                // De lo contrario, registrar el error y continuar
+
+                // Detectar errores de conexión
+                if (esErrorDeConexion(e)) {
+                    erroresConexionConsecutivos++;
+                    if (erroresConexionConsecutivos >= 2) {
+                        throw new AuditoriaException(
+                            "Ollama no está disponible tras " + erroresConexionConsecutivos 
+                            + " intentos. Deteniendo la auditoría. "
+                            + "Verifica que el servidor esté ejecutándose.", e);
+                    }
+                } else {
+                    erroresConexionConsecutivos = 0; // resetear si no es error de conexión
+                }
+
+                // Registrar el error individual y continuar
                 errores.add(new ErrorArchivo(archivo, e.getMessage()));
-                primerArchivo = false;
             }
         }
 

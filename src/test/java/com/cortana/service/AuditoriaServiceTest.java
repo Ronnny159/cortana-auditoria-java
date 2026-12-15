@@ -1,6 +1,7 @@
 package com.cortana.service;
 
 import com.cortana.business.OllamaClient;
+import com.cortana.data.DatabaseConnection;
 import com.cortana.modelo.Hallazgo;
 import com.cortana.modelo.InformeAuditoria;
 import org.junit.Test;
@@ -10,6 +11,7 @@ import java.nio.charset.StandardCharsets;
 import java.nio.file.Files;
 import java.nio.file.Path;
 import java.util.List;
+import java.util.Set;
 import java.util.stream.Stream;
 
 import static org.junit.Assert.*;
@@ -54,6 +56,40 @@ public class AuditoriaServiceTest {
                 throws IOException, InterruptedException {
             Thread.sleep(5000);
             return new InformeAuditoria(100, "OK", List.of());
+        }
+    }
+
+    private static class OllamaClientStubConFallos extends OllamaClient {
+        private final Set<String> archivosFallidos;
+        private final String mensajeError;
+
+        public OllamaClientStubConFallos(Set<String> archivosFallidos, String mensajeError) {
+            super("http://localhost:11434", "stub-fallos");
+            this.archivosFallidos = archivosFallidos;
+            this.mensajeError = mensajeError;
+        }
+
+        @Override
+        public InformeAuditoria auditarCodigo(String codigoJava)
+                throws IOException, InterruptedException {
+            for (String archivo : archivosFallidos) {
+                if (codigoJava.contains(archivo)) {
+                    throw new IOException(mensajeError);
+                }
+            }
+            return new InformeAuditoria(100, "OK", List.of());
+        }
+    }
+
+    private static class OllamaClientStubSinConexion extends OllamaClient {
+        public OllamaClientStubSinConexion() {
+            super("http://localhost:11434", "stub-sin-conexion");
+        }
+
+        @Override
+        public InformeAuditoria auditarCodigo(String codigoJava)
+                throws IOException, InterruptedException {
+            throw new IOException("No se pudo conectar con Ollama en http://localhost:11434");
         }
     }
 
@@ -459,6 +495,152 @@ public class AuditoriaServiceTest {
             service.guardarInforme(resultado);
         } finally {
             Files.deleteIfExists(tempDb);
+        }
+    }
+
+    // ============================================================
+    // TESTS DE auditarProyecto()
+    // ============================================================
+
+    @Test
+    public void testAuditarProyectoVariosArchivosValidos() throws Exception {
+        Path tempDb = Files.createTempFile("cortana-test-", ".db");
+        Path tempDir = Files.createTempDirectory("cortana-test-");
+        Files.writeString(tempDir.resolve("A.java"), "public class A {}", StandardCharsets.UTF_8);
+        Files.writeString(tempDir.resolve("B.java"), "public class B {}", StandardCharsets.UTF_8);
+        Files.writeString(tempDir.resolve("C.java"), "public class C {}", StandardCharsets.UTF_8);
+
+        try {
+            OllamaClientStub stub = new OllamaClientStub(new InformeAuditoria(100, "OK", List.of()));
+            AuditoriaService service = new AuditoriaService(stub, tempDb.toString(), "test-model", "test-v1");
+
+            AuditoriaService.ResultadoProyecto resultado = service.auditarProyecto(tempDir);
+
+            assertEquals(3, resultado.totalArchivosProcesados());
+            assertEquals(0, resultado.totalArchivosFallidos());
+            assertFalse(resultado.tieneErrores());
+        } finally {
+            Files.deleteIfExists(tempDb);
+            borrarRecursivamente(tempDir);
+        }
+    }
+
+    @Test
+    public void testAuditarProyectoUnArchivoFallaContinua() throws Exception {
+        Path tempDb = Files.createTempFile("cortana-test-", ".db");
+        Path tempDir = Files.createTempDirectory("cortana-test-");
+        Files.writeString(tempDir.resolve("Malo.java"), "codigo FALLAR aqui", StandardCharsets.UTF_8);
+        Files.writeString(tempDir.resolve("Bueno.java"), "public class Bueno {}", StandardCharsets.UTF_8);
+
+        try {
+            Set<String> fallidos = Set.of("FALLAR");
+            OllamaClientStubConFallos stub = new OllamaClientStubConFallos(fallidos, "Error simulado");
+            AuditoriaService service = new AuditoriaService(stub, tempDb.toString(), "test-model", "test-v1");
+
+            AuditoriaService.ResultadoProyecto resultado = service.auditarProyecto(tempDir);
+
+            assertEquals(1, resultado.totalArchivosProcesados());
+            assertEquals(1, resultado.totalArchivosFallidos());
+            assertTrue(resultado.tieneErrores());
+        } finally {
+            Files.deleteIfExists(tempDb);
+            borrarRecursivamente(tempDir);
+        }
+    }
+
+    @Test
+    public void testAuditarProyectoOllamaDesconectadoDetiene() throws Exception {
+        Path tempDb = Files.createTempFile("cortana-test-", ".db");
+        Path tempDir = Files.createTempDirectory("cortana-test-");
+        Files.writeString(tempDir.resolve("A.java"), "public class A {}", StandardCharsets.UTF_8);
+        Files.writeString(tempDir.resolve("B.java"), "public class B {}", StandardCharsets.UTF_8);
+        Files.writeString(tempDir.resolve("C.java"), "public class C {}", StandardCharsets.UTF_8);
+
+        try {
+            OllamaClientStubSinConexion stub = new OllamaClientStubSinConexion();
+            AuditoriaService service = new AuditoriaService(stub, tempDb.toString(), "test-model", "test-v1");
+
+            AuditoriaService.AuditoriaException excepcion = assertThrows(
+                    AuditoriaService.AuditoriaException.class,
+                    () -> service.auditarProyecto(tempDir)
+            );
+
+            assertTrue("El mensaje debe mencionar Ollama no disponible",
+                    excepcion.getMessage().contains("Ollama no está disponible"));
+        } finally {
+            Files.deleteIfExists(tempDb);
+            borrarRecursivamente(tempDir);
+        }
+    }
+
+    @Test
+    public void testAuditarProyectoInterrupcionDetiene() throws Exception {
+        Path tempDb = Files.createTempFile("cortana-test-", ".db");
+        Path tempDir = Files.createTempDirectory("cortana-test-");
+        for (int i = 0; i < 5; i++) {
+            Files.writeString(tempDir.resolve("Archivo" + i + ".java"),
+                    "public class Archivo" + i + " {}", StandardCharsets.UTF_8);
+        }
+
+        try {
+            OllamaClientStubInterrumpido stub = new OllamaClientStubInterrumpido();
+            AuditoriaService service = new AuditoriaService(stub, tempDb.toString(), "test-model", "test-v1");
+
+            Thread.currentThread().interrupt();
+
+            AuditoriaService.AuditoriaException excepcion = assertThrows(
+                    AuditoriaService.AuditoriaException.class,
+                    () -> service.auditarProyecto(tempDir)
+            );
+
+            assertTrue("El mensaje debe mencionar cancelación",
+                    excepcion.getMessage().contains("cancelada"));
+            assertTrue("El flag de interrupción debe conservarse",
+                    Thread.currentThread().isInterrupted());
+        } finally {
+            Thread.interrupted();
+            Files.deleteIfExists(tempDb);
+            borrarRecursivamente(tempDir);
+        }
+    }
+
+    @Test(expected = AuditoriaService.AuditoriaException.class)
+    public void testAuditarProyectoSinArchivosJava() throws Exception {
+        Path tempDir = Files.createTempDirectory("cortana-test-vacio-");
+        try {
+            OllamaClientStub stub = new OllamaClientStub(new InformeAuditoria(100, "OK", List.of()));
+            AuditoriaService service = new AuditoriaService(stub);
+            service.auditarProyecto(tempDir);
+        } finally {
+            borrarRecursivamente(tempDir);
+        }
+    }
+
+    @Test
+    public void testAuditarProyectoGuardaMetadatos() throws Exception {
+        Path tempDb = Files.createTempFile("cortana-test-", ".db");
+        Path tempDir = Files.createTempDirectory("cortana-test-");
+        Files.writeString(tempDir.resolve("Test.java"), "public class Test {}", StandardCharsets.UTF_8);
+
+        try {
+            OllamaClientStub stub = new OllamaClientStub(new InformeAuditoria(100, "OK", List.of()));
+            AuditoriaService service = new AuditoriaService(stub, tempDb.toString(), "mi-modelo-custom", "mi-version-v2");
+
+            service.auditarProyecto(tempDir);
+
+            try (DatabaseConnection db = new DatabaseConnection(tempDb.toString())) {
+                db.inicializarEsquema();
+                try (java.sql.Statement stmt = db.getConnection().createStatement();
+                     java.sql.ResultSet rs = stmt.executeQuery(
+                             "SELECT modelo, version_prompt FROM informes_auditoria LIMIT 1")) {
+                    assertTrue("Debe haber al menos un informe", rs.next());
+                    assertEquals("mi-modelo-custom", rs.getString("modelo"));
+                    assertEquals("mi-version-v2", rs.getString("version_prompt"));
+                }
+            }
+        } finally {
+            Files.deleteIfExists(tempDb);
+            borrarRecursivamente(tempDir);
         }
     }
 }
