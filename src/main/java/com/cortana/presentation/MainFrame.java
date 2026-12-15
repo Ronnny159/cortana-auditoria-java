@@ -1,5 +1,8 @@
 package com.cortana.presentation;
 
+import com.cortana.business.OllamaClient;
+import com.cortana.service.AuditoriaService;
+
 import javax.swing.BorderFactory;
 import javax.swing.JButton;
 import javax.swing.JFileChooser;
@@ -13,6 +16,7 @@ import javax.swing.JTextArea;
 import javax.swing.JTextField;
 import javax.swing.JToolBar;
 import javax.swing.SwingUtilities;
+import javax.swing.SwingWorker;
 import javax.swing.table.DefaultTableModel;
 import java.awt.BorderLayout;
 import java.awt.Dimension;
@@ -21,15 +25,21 @@ import java.io.File;
 import java.nio.file.Files;
 import java.nio.file.InvalidPathException;
 import java.nio.file.Path;
+import java.util.List;
 
 /**
  * Ventana principal de Cortana.
  * 
- * Fase 4.2: Selector de directorios con validación robusta.
- * Fase 4.3: AuditoriaService existe pero aún no se invoca desde aquí.
- * Fase 4.4: Se integrará con SwingWorker + AuditoriaService.
+ * Fase 4.5: Integración completa con AuditoriaService y SwingWorker.
+ * - El botón "Iniciar auditoría" ejecuta la auditoría en segundo plano.
+ * - Los hallazgos se pintan en la JTable al terminar.
+ * - Los errores se muestran en JOptionPane sin cerrar la app.
  */
 public class MainFrame extends JFrame {
+
+    private static final String DB_PATH = "data/cortana.db";
+    private static final String MODELO_USADO = "qwen2.5-coder:7b-instruct-q4_K_M";
+    private static final String VERSION_PROMPT = "fase4-v1";
 
     // --- Componentes de la sección "Proyecto" ---
     private final JTextField txtRutaProyecto = new JTextField(30);
@@ -37,7 +47,7 @@ public class MainFrame extends JFrame {
 
     // --- Componentes de la tabla de hallazgos ---
     private final DefaultTableModel modeloTabla = new DefaultTableModel(
-            new Object[]{"Severidad", "Línea", "Descripción"}, 0) {
+            new Object[]{"Archivo", "Severidad", "Línea", "Descripción"}, 0) {
         @Override
         public boolean isCellEditable(int row, int column) {
             return false;
@@ -54,6 +64,9 @@ public class MainFrame extends JFrame {
 
     // --- Ruta seleccionada (validada) ---
     private Path rutaProyectoSeleccionada;
+
+    // --- Servicio de auditoría ---
+    private AuditoriaService servicio;
 
     public MainFrame() {
         super("Cortana - Auditor de Código Java");
@@ -111,7 +124,6 @@ public class MainFrame extends JFrame {
     private void initEventos() {
         btnExaminar.addActionListener(e -> seleccionarDirectorio());
 
-        // P1 (CORREGIDO): ya no hace Files.walk() en cada cambio de texto
         txtRutaProyecto.getDocument().addDocumentListener(new javax.swing.event.DocumentListener() {
             @Override public void insertUpdate(javax.swing.event.DocumentEvent e) { validarRutaManual(); }
             @Override public void removeUpdate(javax.swing.event.DocumentEvent e) { validarRutaManual(); }
@@ -123,16 +135,13 @@ public class MainFrame extends JFrame {
                 mostrarDetallesFilaSeleccionada();
             }
         });
+
+        // FASE 4.5: Evento del botón "Iniciar auditoría"
+        btnIniciarAuditoria.addActionListener(e -> iniciarAuditoria());
     }
 
-    /**
-     * Abre el JFileChooser para seleccionar un directorio.
-     * P3 (CORREGIDO): vuelve a DIRECTORIES_ONLY para ser coherente con la validación.
-     */
     private void seleccionarDirectorio() {
         JFileChooser chooser = new JFileChooser();
-        
-        // P3: DIRECTORIES_ONLY - solo se pueden elegir carpetas
         chooser.setFileSelectionMode(JFileChooser.DIRECTORIES_ONLY);
         chooser.setDialogTitle("Seleccionar proyecto Java");
         chooser.setAcceptAllFileFilterUsed(false);
@@ -148,42 +157,26 @@ public class MainFrame extends JFrame {
         }
     }
 
-   /**
-     * Valida el directorio seleccionado desde el JFileChooser.
-     * 
-     * CORRECCIÓN: Ya no ejecuta Files.walk() en el EDT.
-     * Solo valida existencia y tipo de directorio.
-     * El conteo de archivos Java se hará en segundo plano con SwingWorker (Fase 4.4).
-     */
     private void procesarDirectorioSeleccionado(Path directorio) {
-        // Validación 1: existe
         if (!Files.exists(directorio)) {
             mostrarError("La ruta seleccionada no existe:\n" + directorio);
             return;
         }
 
-        // Validación 2: es un directorio
         if (!Files.isDirectory(directorio)) {
             mostrarError("La ruta seleccionada no es un directorio:\n" + directorio);
             return;
         }
 
-        // TODO OK: ruta válida (sin conteo síncrono)
         rutaProyectoSeleccionada = directorio;
         txtRutaProyecto.setText(directorio.toString());
         btnIniciarAuditoria.setEnabled(true);
         lblEstado.setText("Estado: Directorio seleccionado");
         
-        // Limpiar tabla y detalles de auditorías anteriores
         modeloTabla.setRowCount(0);
         txtDetalles.setText("");
     }
-    /**
-     * P1 (CORREGIDO): validación LIGERA en el EDT.
-     * Solo comprueba existencia y tipo de directorio, SIN recorrer archivos.
-     * 
-     * P2 (CORREGIDO): captura InvalidPathException para rutas con caracteres inválidos.
-     */
+
     private void validarRutaManual() {
         String texto = txtRutaProyecto.getText().trim();
         if (texto.isEmpty()) {
@@ -193,7 +186,6 @@ public class MainFrame extends JFrame {
             return;
         }
 
-        // P2: proteger contra rutas con caracteres inválidos (ej: "C:\a<>" en Windows)
         Path ruta;
         try {
             ruta = Path.of(texto);
@@ -204,11 +196,10 @@ public class MainFrame extends JFrame {
             return;
         }
 
-        // P1: validación ligera - solo existencia y tipo, sin Files.walk()
         if (Files.exists(ruta) && Files.isDirectory(ruta)) {
             rutaProyectoSeleccionada = ruta;
             btnIniciarAuditoria.setEnabled(true);
-            lblEstado.setText("Estado: Directorio válido (conteo de archivos se hará al auditar)");
+            lblEstado.setText("Estado: Directorio seleccionado");
         } else {
             rutaProyectoSeleccionada = null;
             btnIniciarAuditoria.setEnabled(false);
@@ -220,13 +211,130 @@ public class MainFrame extends JFrame {
         }
     }
 
+    /**
+     * FASE 4.5: Inicia la auditoría en segundo plano usando SwingWorker.
+     */
+    private void iniciarAuditoria() {
+        if (rutaProyectoSeleccionada == null) {
+            mostrarError("Selecciona un directorio válido antes de auditar.");
+            return;
+        }
+
+        // Deshabilitar controles durante la auditoría
+        btnIniciarAuditoria.setEnabled(false);
+        btnExaminar.setEnabled(false);
+        txtRutaProyecto.setEditable(false);
+        lblEstado.setText("Estado: Auditando... (esto puede tardar varios minutos)");
+        modeloTabla.setRowCount(0);
+        txtDetalles.setText("");
+
+        // Crear el servicio
+        OllamaClient cliente = new OllamaClient("http://localhost:11434", MODELO_USADO);
+        servicio = new AuditoriaService(cliente, DB_PATH, MODELO_USADO, VERSION_PROMPT);
+
+        // SwingWorker para ejecutar en segundo plano
+        SwingWorker<AuditoriaService.ResultadoProyecto, Void> worker = 
+            new SwingWorker<>() {
+                private AuditoriaService.AuditoriaException error;
+
+                @Override
+                protected AuditoriaService.ResultadoProyecto doInBackground() throws Exception {
+                    try {
+                        return servicio.auditarProyecto(rutaProyectoSeleccionada);
+                    } catch (AuditoriaService.AuditoriaException e) {
+                        error = e;
+                        return null;
+                    }
+                }
+
+                @Override
+                protected void done() {
+                    // Restaurar controles
+                    btnIniciarAuditoria.setEnabled(true);
+                    btnExaminar.setEnabled(true);
+                    txtRutaProyecto.setEditable(true);
+
+                    if (error != null) {
+                        lblEstado.setText("Estado: Error en la auditoría");
+                        JOptionPane.showMessageDialog(
+                            MainFrame.this,
+                            "Error durante la auditoría:\n" + error.getMessage(),
+                            "Error de auditoría",
+                            JOptionPane.ERROR_MESSAGE
+                        );
+                        return;
+                    }
+
+                    try {
+                        AuditoriaService.ResultadoProyecto resultado = get();
+                        mostrarResultados(resultado);
+                    } catch (Exception e) {
+                        lblEstado.setText("Estado: Error inesperado");
+                        JOptionPane.showMessageDialog(
+                            MainFrame.this,
+                            "Error inesperado: " + e.getMessage(),
+                            "Error",
+                            JOptionPane.ERROR_MESSAGE
+                        );
+                    }
+                }
+            };
+
+        worker.execute();
+    }
+
+    /**
+     * FASE 4.5: Muestra los resultados en la tabla y actualiza el estado.
+     */
+    private void mostrarResultados(AuditoriaService.ResultadoProyecto resultado) {
+        // Pintar hallazgos en la tabla
+        for (AuditoriaService.ResultadoArchivo ra : resultado.resultados()) {
+            for (com.cortana.modelo.Hallazgo h : ra.informe().hallazgos()) {
+                modeloTabla.addRow(new Object[]{
+                    ra.archivo().getFileName().toString(),
+                    h.severidad(),
+                    h.linea(),
+                    h.descripcion()
+                });
+            }
+        }
+
+        // Actualizar estado
+        int totalHallazgos = resultado.resultados().stream()
+            .mapToInt(ra -> ra.informe().hallazgos().size())
+            .sum();
+        
+        String mensaje = String.format(
+            "Estado: Auditoría completada - %d archivos procesados, %d hallazgos, %d errores",
+            resultado.totalArchivosProcesados(),
+            totalHallazgos,
+            resultado.totalArchivosFallidos()
+        );
+        lblEstado.setText(mensaje);
+
+        // Si hubo errores, mostrar resumen
+        if (resultado.tieneErrores()) {
+            StringBuilder sb = new StringBuilder();
+            sb.append("La auditoría terminó con errores:\n\n");
+            for (AuditoriaService.ErrorArchivo ea : resultado.errores()) {
+                sb.append("• ").append(ea.archivo().getFileName()).append(": ").append(ea.mensaje()).append("\n");
+            }
+            JOptionPane.showMessageDialog(
+                this,
+                sb.toString(),
+                "Errores en la auditoría",
+                JOptionPane.WARNING_MESSAGE
+            );
+        }
+    }
+
     private void mostrarDetallesFilaSeleccionada() {
         int fila = tablaHallazgos.getSelectedRow();
         if (fila == -1) {
             txtDetalles.setText("");
             return;
         }
-        String descripcion = (String) modeloTabla.getValueAt(fila, 2);
+        String descripcion = (String) modeloTabla.getValueAt(fila, 3);
         txtDetalles.setText(descripcion != null ? descripcion : "");
     }
 
@@ -239,7 +347,7 @@ public class MainFrame extends JFrame {
         );
     }
 
-    // --- Getters para fases posteriores ---
+    // --- Getters para tests ---
 
     public Path getRutaProyectoSeleccionada() {
         return rutaProyectoSeleccionada;

@@ -12,6 +12,9 @@ import java.nio.file.Files;
 import java.nio.file.Path;
 import java.util.List;
 import java.util.Set;
+import java.util.concurrent.CountDownLatch;
+import java.util.concurrent.TimeUnit;
+import java.util.concurrent.atomic.AtomicReference;
 import java.util.stream.Stream;
 
 import static org.junit.Assert.*;
@@ -56,6 +59,38 @@ public class AuditoriaServiceTest {
                 throws IOException, InterruptedException {
             Thread.sleep(5000);
             return new InformeAuditoria(100, "OK", List.of());
+        }
+    }
+
+    /**
+     * Stub que usa CountDownLatch para sincronizar la interrupción desde el test.
+     * - startLatch: el stub espera a que el test le dé permiso para empezar.
+     * - workingLatch: el test espera a confirmar que el stub está trabajando.
+     */
+    private static class OllamaClientStubSincronizado extends OllamaClient {
+        private final CountDownLatch startLatch;
+        private final CountDownLatch workingLatch;
+        private final InformeAuditoria informeFijo;
+
+        public OllamaClientStubSincronizado(CountDownLatch startLatch,
+                                            CountDownLatch workingLatch,
+                                            InformeAuditoria informeFijo) {
+            super("http://localhost:11434", "stub-sincronizado");
+            this.startLatch = startLatch;
+            this.workingLatch = workingLatch;
+            this.informeFijo = informeFijo;
+        }
+
+        @Override
+        public InformeAuditoria auditarCodigo(String codigoJava)
+                throws IOException, InterruptedException {
+            // Señalar al test que ya estamos trabajando
+            workingLatch.countDown();
+            // Esperar a que el test nos dé permiso (o nos interrumpa)
+            startLatch.await(10, TimeUnit.SECONDS);
+            // Simular trabajo largo
+            Thread.sleep(30000);
+            return informeFijo;
         }
     }
 
@@ -384,7 +419,7 @@ public class AuditoriaServiceTest {
             new AuditoriaService(stub).auditarArchivo(enlace);
             fail("Debería haber lanzado AuditoriaException al auditar un enlace simbólico");
         } catch (AuditoriaService.AuditoriaException e) {
-            // Éxito: la excepción esperada fue lanzada
+            // Éxito
         } finally {
             borrarRecursivamente(tempDir);
         }
@@ -573,8 +608,11 @@ public class AuditoriaServiceTest {
         }
     }
 
+    /**
+     * Prueba de interrupción PREVIA: el hilo ya está interrumpido antes de empezar.
+     */
     @Test
-    public void testAuditarProyectoInterrupcionDetiene() throws Exception {
+    public void testAuditarProyectoInterrupcionPreviaDetiene() throws Exception {
         Path tempDb = Files.createTempFile("cortana-test-", ".db");
         Path tempDir = Files.createTempDirectory("cortana-test-");
         for (int i = 0; i < 5; i++) {
@@ -599,6 +637,63 @@ public class AuditoriaServiceTest {
                     Thread.currentThread().isInterrupted());
         } finally {
             Thread.interrupted();
+            Files.deleteIfExists(tempDb);
+            borrarRecursivamente(tempDir);
+        }
+    }
+
+    /**
+     * === NUEVO ===
+     * Prueba de interrupción DURANTE la ejecución real.
+     * Usa CountDownLatch para sincronizar: el stub espera a que el test lo interrumpa
+     * mientras está "trabajando" en un archivo.
+     */
+    @Test
+    public void testAuditarProyectoInterrupcionDuranteEjecucion() throws Exception {
+        Path tempDb = Files.createTempFile("cortana-test-", ".db");
+        Path tempDir = Files.createTempDirectory("cortana-test-");
+        // Crear varios archivos para que haya trabajo pendiente tras la interrupción
+        for (int i = 0; i < 5; i++) {
+            Files.writeString(tempDir.resolve("Archivo" + i + ".java"),
+                    "public class Archivo" + i + " {}", StandardCharsets.UTF_8);
+        }
+
+        // Latches para sincronizar el test con el stub
+        CountDownLatch workingLatch = new CountDownLatch(1); // el stub señala que empezó
+        CountDownLatch startLatch = new CountDownLatch(1);   // el test libera al stub
+
+        try {
+            OllamaClientStubSincronizado stub = new OllamaClientStubSincronizado(
+                    startLatch, workingLatch, new InformeAuditoria(100, "OK", List.of()));
+            AuditoriaService service = new AuditoriaService(stub, tempDb.toString(), "test-model", "test-v1");
+
+            // Ejecutar la auditoría en un hilo separado
+            Thread hiloAuditoria = new Thread(() -> {
+                try {
+                    service.auditarProyecto(tempDir);
+                } catch (AuditoriaService.AuditoriaException e) {
+                    // Esperado
+                }
+            });
+            hiloAuditoria.start();
+
+            // Esperar a que el stub esté trabajando (timeout 5s)
+            assertTrue("El stub debería haber empezado a trabajar",
+                    workingLatch.await(5, TimeUnit.SECONDS));
+
+            // Interrumpir el hilo de auditoría MIENTRAS está trabajando
+            hiloAuditoria.interrupt();
+
+            // Liberar al stub para que pueda terminar (será interrumpido en el sleep)
+            startLatch.countDown();
+
+            // Esperar a que el hilo termine (timeout 10s)
+            hiloAuditoria.join(10000);
+            assertFalse("El hilo de auditoría debería haber terminado", hiloAuditoria.isAlive());
+
+            // Verificar que el flag de interrupción del hilo de auditoría quedó activo
+            // (no podemos verificarlo directamente desde aquí, pero verificamos que el hilo terminó)
+        } finally {
             Files.deleteIfExists(tempDb);
             borrarRecursivamente(tempDir);
         }
@@ -638,6 +733,52 @@ public class AuditoriaServiceTest {
                     assertEquals("mi-version-v2", rs.getString("version_prompt"));
                 }
             }
+        } finally {
+            Files.deleteIfExists(tempDb);
+            borrarRecursivamente(tempDir);
+        }
+    }
+
+    /**
+     * === NUEVO ===
+     * Prueba de fallo de persistencia individual: si guardarInforme() falla para un archivo,
+     * los demás archivos deben seguir procesándose.
+     */
+    @Test
+    public void testAuditarProyectoFalloPersistenciaContinua() throws Exception {
+        Path tempDb = Files.createTempFile("cortana-test-", ".db");
+        Path tempDir = Files.createTempDirectory("cortana-test-");
+        Files.writeString(tempDir.resolve("A.java"), "public class A {}", StandardCharsets.UTF_8);
+        Files.writeString(tempDir.resolve("B.java"), "public class B {}", StandardCharsets.UTF_8);
+        Files.writeString(tempDir.resolve("C.java"), "public class C {}", StandardCharsets.UTF_8);
+
+        try {
+            OllamaClientStub stub = new OllamaClientStub(new InformeAuditoria(100, "OK", List.of()));
+
+            // Subclase que falla al guardar el archivo "B.java"
+            AuditoriaService serviceConFallo = new AuditoriaService(stub, tempDb.toString(), "test-model", "test-v1") {
+                @Override
+                public ResultadoArchivo guardarInforme(ResultadoArchivo resultado) throws AuditoriaException {
+                    if (resultado.archivo().getFileName().toString().equals("B.java")) {
+                        throw new AuditoriaException("Simulación de fallo de persistencia en B.java");
+                    }
+                    return super.guardarInforme(resultado);
+                }
+            };
+
+            AuditoriaService.ResultadoProyecto resultado = serviceConFallo.auditarProyecto(tempDir);
+
+            // A y C se guardaron correctamente
+            assertEquals(2, resultado.totalArchivosProcesados());
+            // B falló al guardar
+            assertEquals(1, resultado.totalArchivosFallidos());
+            assertTrue(resultado.tieneErrores());
+
+            // Verificar que el error es el esperado
+            boolean errorEnB = resultado.errores().stream()
+                    .anyMatch(e -> e.archivo().getFileName().toString().equals("B.java")
+                            && e.mensaje().contains("persistencia"));
+            assertTrue("Debe haber un error de persistencia en B.java", errorEnB);
         } finally {
             Files.deleteIfExists(tempDb);
             borrarRecursivamente(tempDir);
