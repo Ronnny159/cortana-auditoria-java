@@ -25,8 +25,9 @@ import java.nio.file.Path;
 /**
  * Ventana principal de Cortana.
  * 
- * Fase 4.2 (corregida): Selector de directorios con validación robusta.
- * Aún no conecta con Ollama, SQLite ni AuditoriaService.
+ * Fase 4.2: Selector de directorios con validación robusta.
+ * Fase 4.3: AuditoriaService existe pero aún no se invoca desde aquí.
+ * Fase 4.4: Se integrará con SwingWorker + AuditoriaService.
  */
 public class MainFrame extends JFrame {
 
