@@ -13,23 +13,22 @@ import javax.swing.JTextArea;
 import javax.swing.JTextField;
 import javax.swing.JToolBar;
 import javax.swing.SwingUtilities;
-import javax.swing.filechooser.FileNameExtensionFilter;
 import javax.swing.table.DefaultTableModel;
 import java.awt.BorderLayout;
 import java.awt.Dimension;
 import java.awt.FlowLayout;
 import java.io.File;
 import java.io.IOException;
+import java.io.UncheckedIOException;
 import java.nio.file.Files;
+import java.nio.file.InvalidPathException;
 import java.nio.file.Path;
-import java.util.List;
-import java.util.stream.Collectors;
 import java.util.stream.Stream;
 
 /**
  * Ventana principal de Cortana.
  * 
- * Fase 4.2: Selector de directorios con validación.
+ * Fase 4.2 (corregida): Selector de directorios con validación robusta.
  * Aún no conecta con Ollama, SQLite ni AuditoriaService.
  */
 public class MainFrame extends JFrame {
@@ -106,27 +105,22 @@ public class MainFrame extends JFrame {
         barraInferior.add(new JLabel(""));
         
         btnIniciarAuditoria.setPreferredSize(new Dimension(200, 32));
-        btnIniciarAuditoria.setEnabled(false); // Deshabilitado hasta que haya ruta válida
+        btnIniciarAuditoria.setEnabled(false);
         barraInferior.add(btnIniciarAuditoria);
         
         add(barraInferior, BorderLayout.SOUTH);
     }
 
-    /**
-     * Fase 4.2: Conecta los eventos del selector de directorios.
-     */
     private void initEventos() {
-        // Evento del botón "Examinar..."
         btnExaminar.addActionListener(e -> seleccionarDirectorio());
 
-        // Evento al cambiar el texto manualmente (validación en tiempo real)
+        // P1 (CORREGIDO): ya no hace Files.walk() en cada cambio de texto
         txtRutaProyecto.getDocument().addDocumentListener(new javax.swing.event.DocumentListener() {
             @Override public void insertUpdate(javax.swing.event.DocumentEvent e) { validarRutaManual(); }
             @Override public void removeUpdate(javax.swing.event.DocumentEvent e) { validarRutaManual(); }
             @Override public void changedUpdate(javax.swing.event.DocumentEvent e) { validarRutaManual(); }
         });
 
-        // Evento al seleccionar una fila de la tabla (muestra detalles)
         tablaHallazgos.getSelectionModel().addListSelectionListener(e -> {
             if (!e.getValueIsAdjusting()) {
                 mostrarDetallesFilaSeleccionada();
@@ -136,86 +130,74 @@ public class MainFrame extends JFrame {
 
     /**
      * Abre el JFileChooser para seleccionar un directorio.
+     * P3 (CORREGIDO): vuelve a DIRECTORIES_ONLY para ser coherente con la validación.
      */
     private void seleccionarDirectorio() {
         JFileChooser chooser = new JFileChooser();
         
-        // CAMBIO CLAVE: permitir ver archivos y directorios
-        chooser.setFileSelectionMode(JFileChooser.FILES_AND_DIRECTORIES);
+        // P3: DIRECTORIES_ONLY - solo se pueden elegir carpetas
+        chooser.setFileSelectionMode(JFileChooser.DIRECTORIES_ONLY);
         chooser.setDialogTitle("Seleccionar proyecto Java");
         chooser.setAcceptAllFileFilterUsed(false);
         
-        // Filtro personalizado: muestra carpetas y archivos .java
-        chooser.addChoosableFileFilter(new javax.swing.filechooser.FileFilter() {
-            @Override
-            public boolean accept(File f) {
-                return f.isDirectory() || f.getName().toLowerCase().endsWith(".java");
-            }
-            
-            @Override
-            public String getDescription() {
-                return "Archivos Java (*.java) y carpetas";
-            }
-        });
-        
-        // Si ya hay una ruta válida, abrir desde ahí
         if (rutaProyectoSeleccionada != null) {
             chooser.setCurrentDirectory(rutaProyectoSeleccionada.toFile());
         }
 
         int resultado = chooser.showOpenDialog(this);
         if (resultado == JFileChooser.APPROVE_OPTION) {
-            File seleccionado = chooser.getSelectedFile();
-            procesarDirectorioSeleccionado(seleccionado.toPath());
+            File directorio = chooser.getSelectedFile();
+            procesarDirectorioSeleccionado(directorio.toPath());
         }
     }
 
     /**
-     * Valida el directorio seleccionado y actualiza la UI.
+     * Valida el directorio seleccionado desde el JFileChooser.
+     * P4 (CORREGIDO): captura también UncheckedIOException.
      */
     private void procesarDirectorioSeleccionado(Path directorio) {
-        // Validación 1: existe
         if (!Files.exists(directorio)) {
             mostrarError("La ruta seleccionada no existe:\n" + directorio);
             return;
         }
 
-        // Validación 2: es un directorio
         if (!Files.isDirectory(directorio)) {
             mostrarError("La ruta seleccionada no es un directorio:\n" + directorio);
             return;
         }
 
-        // Validación 3: contiene archivos Java
-        List<Path> archivosJava;
+        // P4: capturamos tanto IOException como UncheckedIOException
+        long cantidadJava;
         try (Stream<Path> stream = Files.walk(directorio)) {
-            archivosJava = stream
+            cantidadJava = stream
                     .filter(Files::isRegularFile)
                     .filter(p -> p.toString().endsWith(".java"))
-                    .collect(Collectors.toList());
-        } catch (IOException e) {
-            mostrarError("No se pudo leer el directorio:\n" + e.getMessage());
+                    .count();
+        } catch (IOException | UncheckedIOException e) {
+            mostrarError("No se pudo leer el directorio (posibles problemas de permisos):\n" + e.getMessage());
             return;
         }
 
-        if (archivosJava.isEmpty()) {
+        if (cantidadJava == 0) {
             mostrarError("El directorio no contiene archivos Java:\n" + directorio);
             return;
         }
 
-        // TODO OK: ruta válida
+        // TODO OK
         rutaProyectoSeleccionada = directorio;
         txtRutaProyecto.setText(directorio.toString());
         btnIniciarAuditoria.setEnabled(true);
-        lblEstado.setText("Estado: Proyecto válido (" + archivosJava.size() + " archivos Java detectados)");
+        lblEstado.setText("Estado: Proyecto válido (" + cantidadJava + " archivos Java detectados)");
         
-        // Limpiar tabla y detalles de auditorías anteriores
         modeloTabla.setRowCount(0);
         txtDetalles.setText("");
     }
 
     /**
-     * Valida la ruta cuando el usuario la escribe manualmente.
+     * P1 (CORREGIDO): validación LIGERA en el EDT.
+     * Solo comprueba existencia y tipo de directorio, SIN recorrer archivos.
+     * 
+     * P2 (CORREGIDO): captura InvalidPathException para rutas con caracteres inválidos.
      */
     private void validarRutaManual() {
         String texto = txtRutaProyecto.getText().trim();
@@ -226,42 +208,39 @@ public class MainFrame extends JFrame {
             return;
         }
 
-        Path ruta = Path.of(texto);
-        if (Files.exists(ruta) && Files.isDirectory(ruta)) {
-            try (Stream<Path> stream = Files.walk(ruta)) {
-                long count = stream
-                        .filter(Files::isRegularFile)
-                        .filter(p -> p.toString().endsWith(".java"))
-                        .count();
-                if (count > 0) {
-                    rutaProyectoSeleccionada = ruta;
-                    btnIniciarAuditoria.setEnabled(true);
-                    lblEstado.setText("Estado: Proyecto válido (" + count + " archivos Java detectados)");
-                    return;
-                }
-            } catch (IOException ignored) {
-            }
+        // P2: proteger contra rutas con caracteres inválidos (ej: "C:\a<>" en Windows)
+        Path ruta;
+        try {
+            ruta = Path.of(texto);
+        } catch (InvalidPathException e) {
+            rutaProyectoSeleccionada = null;
+            btnIniciarAuditoria.setEnabled(false);
+            lblEstado.setText("Estado: Ruta con formato inválido");
+            return;
         }
 
-        // Ruta inválida
-        rutaProyectoSeleccionada = null;
-        btnIniciarAuditoria.setEnabled(false);
-        lblEstado.setText("Estado: Ruta inválida o sin archivos Java");
+        // P1: validación ligera - solo existencia y tipo, sin Files.walk()
+        if (Files.exists(ruta) && Files.isDirectory(ruta)) {
+            rutaProyectoSeleccionada = ruta;
+            btnIniciarAuditoria.setEnabled(true);
+            lblEstado.setText("Estado: Directorio válido (conteo de archivos se hará al auditar)");
+        } else {
+            rutaProyectoSeleccionada = null;
+            btnIniciarAuditoria.setEnabled(false);
+            if (Files.exists(ruta)) {
+                lblEstado.setText("Estado: La ruta existe pero no es un directorio");
+            } else {
+                lblEstado.setText("Estado: El directorio no existe");
+            }
+        }
     }
 
-    /**
-     * Muestra los detalles del hallazgo seleccionado en el panel inferior.
-     * Fase 4.2: preparada para cuando tengamos datos reales.
-     */
     private void mostrarDetallesFilaSeleccionada() {
         int fila = tablaHallazgos.getSelectedRow();
         if (fila == -1) {
             txtDetalles.setText("");
             return;
         }
-
-        // Por ahora solo mostramos la descripción.
-        // En Fase 4.5 conectaremos con el modelo de dominio completo.
         String descripcion = (String) modeloTabla.getValueAt(fila, 2);
         txtDetalles.setText(descripcion != null ? descripcion : "");
     }
