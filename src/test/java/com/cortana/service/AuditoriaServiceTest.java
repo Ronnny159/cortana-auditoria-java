@@ -1,9 +1,12 @@
 package com.cortana.service;
 
 import com.cortana.business.OllamaClient;
+import com.cortana.modelo.InformeAuditoria;
+
 import org.junit.Test;
 
 import java.io.IOException;
+import java.nio.charset.StandardCharsets;
 import java.nio.file.Files;
 import java.nio.file.Path;
 import java.util.List;
@@ -240,4 +243,170 @@ public class AuditoriaServiceTest {
             borrarRecursivamente(tempDir);
         }
     }
+
+    // ============================================================
+    // STUB de OllamaClient para tests (no requiere Ollama real)
+    // ============================================================
+
+    /**
+     * Stub que sobrescribe auditarCodigo() para devolver un informe fijo.
+     * Así podemos probar auditarArchivo() sin necesidad de tener Ollama ejecutándose.
+     */
+    private static class OllamaClientStub extends OllamaClient {
+        private final InformeAuditoria informeFijo;
+        private int vecesLlamado = 0;
+
+        public OllamaClientStub(InformeAuditoria informeFijo) {
+            super("http://localhost:11434", "stub-model");
+            this.informeFijo = informeFijo;
+        }
+
+        @Override
+        public InformeAuditoria auditarCodigo(String codigoJava) 
+                throws java.io.IOException, InterruptedException {
+            vecesLlamado++;
+            return informeFijo;
+        }
+
+        public int getVecesLlamado() {
+            return vecesLlamado;
+        }
+    }
+
+    // ============================================================
+    // TESTS DE auditarArchivo()
+    // ============================================================
+
+    /**
+     * Prueba: auditar un archivo .java válido devuelve ResultadoArchivo correcto.
+     */
+    @Test
+    public void testAuditarArchivoValido() throws Exception {
+        Path tempDir = Files.createTempDirectory("cortana-test-");
+        Path archivoJava = tempDir.resolve("UsuarioDAO.java");
+        Files.writeString(archivoJava, """
+                import java.sql.*;
+                public class UsuarioDAO {
+                    public void buscar(String nombre) throws SQLException {
+                        Connection conn = DriverManager.getConnection("jdbc:sqlite:test.db");
+                    }
+                }
+                """, StandardCharsets.UTF_8);
+
+        try {
+            // Stub que devuelve un informe fijo
+            InformeAuditoria informeFijo = new InformeAuditoria(
+                25,
+                "Código con vulnerabilidad SQL Injection",
+                List.of(new com.cortana.modelo.Hallazgo(
+                    "CRÍTICO", 4, "Inyección SQL", "Usar PreparedStatement"
+                ))
+            );
+            OllamaClientStub stub = new OllamaClientStub(informeFijo);
+            AuditoriaService service = new AuditoriaService(stub);
+
+            AuditoriaService.ResultadoArchivo resultado = service.auditarArchivo(archivoJava);
+
+            // Validaciones
+            assertEquals(archivoJava, resultado.archivo());
+            assertNotNull(resultado.hashCodigo());
+            assertEquals(64, resultado.hashCodigo().length());
+            assertNull("El informeId debe ser null antes de guardar", resultado.informeId());
+            assertEquals(25, resultado.informe().puntuacion());
+            assertEquals(1, resultado.informe().hallazgos().size());
+           assertEquals("Ollama debe haberse llamado exactamente una vez", 1, stub.getVecesLlamado());
+        } finally {
+            borrarRecursivamente(tempDir);
+        }
+    }
+
+    /**
+     * Prueba: el hash es consistente (mismo archivo → mismo hash).
+     */
+    @Test
+    public void testHashConsistente() throws Exception {
+        Path tempDir = Files.createTempDirectory("cortana-test-");
+        Path archivoJava = tempDir.resolve("Test.java");
+        Files.writeString(archivoJava, "public class Test {}", StandardCharsets.UTF_8);
+
+        try {
+            OllamaClientStub stub = new OllamaClientStub(
+                new InformeAuditoria(100, "OK", List.of())
+            );
+            AuditoriaService service = new AuditoriaService(stub);
+
+            AuditoriaService.ResultadoArchivo r1 = service.auditarArchivo(archivoJava);
+            AuditoriaService.ResultadoArchivo r2 = service.auditarArchivo(archivoJava);
+
+            assertEquals("El mismo archivo debe producir el mismo hash",
+                r1.hashCodigo(), r2.hashCodigo());
+        } finally {
+            borrarRecursivamente(tempDir);
+        }
+    }
+
+    /**
+     * Prueba: archivo inexistente lanza AuditoriaException.
+     */
+    @Test(expected = AuditoriaService.AuditoriaException.class)
+    public void testAuditarArchivoInexistente() throws Exception {
+        OllamaClientStub stub = new OllamaClientStub(
+            new InformeAuditoria(100, "OK", List.of())
+        );
+        AuditoriaService service = new AuditoriaService(stub);
+        service.auditarArchivo(Path.of("/ruta/inexistente/Test.java"));
+    }
+
+    /**
+     * Prueba: archivo que no es .java lanza AuditoriaException.
+     */
+    @Test(expected = AuditoriaService.AuditoriaException.class)
+    public void testAuditarArchivoNoJava() throws Exception {
+        Path tempDir = Files.createTempDirectory("cortana-test-");
+        Path archivoTxt = tempDir.resolve("nota.txt");
+        Files.writeString(archivoTxt, "Esto no es Java", StandardCharsets.UTF_8);
+
+        try {
+            OllamaClientStub stub = new OllamaClientStub(
+                new InformeAuditoria(100, "OK", List.of())
+            );
+            AuditoriaService service = new AuditoriaService(stub);
+            service.auditarArchivo(archivoTxt);
+        } finally {
+            borrarRecursivamente(tempDir);
+        }
+    }
+
+    /**
+     * Prueba: archivo vacío lanza AuditoriaException.
+     */
+    @Test(expected = AuditoriaService.AuditoriaException.class)
+    public void testAuditarArchivoVacio() throws Exception {
+        Path tempDir = Files.createTempDirectory("cortana-test-");
+        Path archivoJava = tempDir.resolve("Vacio.java");
+        Files.writeString(archivoJava, "", StandardCharsets.UTF_8);
+
+        try {
+            OllamaClientStub stub = new OllamaClientStub(
+                new InformeAuditoria(100, "OK", List.of())
+            );
+            AuditoriaService service = new AuditoriaService(stub);
+            service.auditarArchivo(archivoJava);
+        } finally {
+            borrarRecursivamente(tempDir);
+        }
+    }
+
+    /**
+     * Prueba: ruta nula lanza AuditoriaException.
+     */
+    @Test(expected = AuditoriaService.AuditoriaException.class)
+    public void testAuditarArchivoNulo() throws Exception {
+        OllamaClientStub stub = new OllamaClientStub(
+            new InformeAuditoria(100, "OK", List.of())
+        );
+        AuditoriaService service = new AuditoriaService(stub);
+        service.auditarArchivo(null);
+    }
+
 }

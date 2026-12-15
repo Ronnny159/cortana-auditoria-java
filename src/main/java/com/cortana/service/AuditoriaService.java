@@ -2,6 +2,7 @@ package com.cortana.service;
 
 import com.cortana.business.OllamaClient;
 import com.cortana.modelo.InformeAuditoria;
+import com.cortana.util.HashUtil;
 
 import java.io.IOException;
 import java.io.UncheckedIOException;
@@ -223,21 +224,61 @@ public class AuditoriaService {
     }
 
     /**
-     * Audita un único archivo Java y devuelve el resultado completo.
+     * Audita un único archivo Java:
+     * 1. Valida que sea un archivo .java existente.
+     * 2. Lee su contenido en UTF-8.
+     * 3. Calcula el hash SHA-256.
+     * 4. Envía el código a Ollama para análisis.
+     * 5. Devuelve un ResultadoArchivo con informeId = null (aún no persistido).
      * 
-     * @param archivoJava ruta del archivo .java
+     * @param archivoJava ruta del archivo .java a auditar
      * @return resultado con hash e informe (informeId será null hasta guardar)
      * @throws AuditoriaException si falla la lectura, el análisis o el parseo
      */
     public ResultadoArchivo auditarArchivo(Path archivoJava) throws AuditoriaException {
-        // TODO Fase 4.4:
-        // 1. Leer contenido del archivo
-        // 2. Calcular hash con HashUtil.sha256()
-        // 3. Llamar a OllamaClient.auditarCodigo()
-        // 4. Devolver ResultadoArchivo con informeId = null
-        throw new UnsupportedOperationException(
-            "auditarArchivo() se implementará en Fase 4.4"
-        );
+        // 1. Validaciones previas
+        if (archivoJava == null) {
+            throw new AuditoriaException("La ruta del archivo no puede ser nula");
+        }
+        if (!Files.exists(archivoJava)) {
+            throw new AuditoriaException("El archivo no existe: " + archivoJava);
+        }
+        if (!Files.isRegularFile(archivoJava)) {
+            throw new AuditoriaException("La ruta no es un archivo regular: " + archivoJava);
+        }
+        if (!archivoJava.toString().endsWith(".java")) {
+            throw new AuditoriaException("El archivo no tiene extensión .java: " + archivoJava);
+        }
+
+        // 2. Leer contenido en UTF-8
+        String contenido;
+        try {
+            contenido = Files.readString(archivoJava, java.nio.charset.StandardCharsets.UTF_8);
+        } catch (IOException e) {
+            throw new AuditoriaException("No se pudo leer el archivo: " + e.getMessage(), e);
+        }
+
+        if (contenido.isBlank()) {
+            throw new AuditoriaException("El archivo está vacío: " + archivoJava);
+        }
+
+        // 3. Calcular hash SHA-256
+        String hash = HashUtil.sha256(contenido);
+
+        // 4. Enviar a Ollama para análisis
+        InformeAuditoria informe;
+        try {
+            informe = ollamaClient.auditarCodigo(contenido);
+        } catch (IOException e) {
+            throw new AuditoriaException("Error al comunicar con Ollama: " + e.getMessage(), e);
+        } catch (InterruptedException e) {
+            // CRÍTICO: restaurar el estado de interrupción del hilo
+            Thread.currentThread().interrupt();
+            throw new AuditoriaException("La auditoría fue interrumpida: " + e.getMessage(), e);
+        }
+
+        // 5. Construir ResultadoArchivo (informeId = null, se asignará al guardar)
+        return new ResultadoArchivo(archivoJava, hash, null, informe);
     }
 
     /**
