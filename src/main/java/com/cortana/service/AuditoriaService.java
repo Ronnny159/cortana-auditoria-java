@@ -206,7 +206,14 @@ public class AuditoriaService {
 
                 @Override
                 public FileVisitResult visitFileFailed(Path file, IOException exc) throws IOException {
-                    // Si no se puede leer un archivo/directorio (ej: sin permisos), continuar
+                    // Si falla al visitar un DIRECTORIO → abortar todo el descubrimiento
+                    if (Files.isDirectory(file)) {
+                        throw new IOException("No se pudo acceder al directorio: " + file + 
+                            ". La auditoría se detiene para evitar resultados parciales.", exc);
+                    }
+                    // Si falla un archivo individual → registrar y continuar
+                    System.err.println("[AVISO] No se pudo leer el archivo: " + file + 
+                        " (" + exc.getMessage() + "). Se omitirá.");
                     return FileVisitResult.CONTINUE;
                 }
             });
@@ -245,6 +252,10 @@ public class AuditoriaService {
         }
         if (!Files.isRegularFile(archivoJava)) {
             throw new AuditoriaException("La ruta no es un archivo regular: " + archivoJava);
+        }
+        // P2: misma política que descubrirArchivosJava()
+        if (Files.isSymbolicLink(archivoJava)) {
+            throw new AuditoriaException("Los enlaces simbólicos no se auditan: " + archivoJava);
         }
         if (!archivoJava.toString().endsWith(".java")) {
             throw new AuditoriaException("El archivo no tiene extensión .java: " + archivoJava);

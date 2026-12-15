@@ -409,4 +409,44 @@ public class AuditoriaServiceTest {
         service.auditarArchivo(null);
     }
 
+   /**
+     * P2: los enlaces simbólicos deben rechazarse en auditarArchivo().
+     * Si el entorno no permite crear symlinks (Windows sin admin), el test se omite.
+     */
+    @Test
+    public void testAuditarArchivoEnlaceSimbolicoRechazado() throws Exception {
+        Path tempDir = Files.createTempDirectory("cortana-test-");
+        Path archivoReal = tempDir.resolve("Real.java");
+        Files.writeString(archivoReal, "public class Real {}", StandardCharsets.UTF_8);
+
+        Path enlace = tempDir.resolve("Enlace.java");
+        boolean symlinkCreado = false;
+        
+        try {
+            Files.createSymbolicLink(enlace, archivoReal);
+            symlinkCreado = true;
+        } catch (UnsupportedOperationException | java.nio.file.AccessDeniedException e) {
+            // Windows sin permisos o sistema sin soporte → omitir test oficialmente
+            org.junit.Assume.assumeTrue("Enlaces simbólicos no disponibles en este entorno", false);
+        }
+
+        // Si llegamos aquí, el symlink se creó correctamente
+        org.junit.Assume.assumeTrue("El symlink no pudo crearse", symlinkCreado);
+
+        try {
+            OllamaClientStub stub = new OllamaClientStub(
+                new InformeAuditoria(100, "OK", List.of())
+            );
+            AuditoriaService service = new AuditoriaService(stub);
+            service.auditarArchivo(enlace);
+            
+            // Si llegamos aquí sin excepción, el test falla
+            fail("Debería haber lanzado AuditoriaException al auditar un enlace simbólico");
+        } catch (AuditoriaService.AuditoriaException e) {
+            // Éxito: la excepción esperada fue lanzada
+        } finally {
+            borrarRecursivamente(tempDir);
+        }
+    }
+
 }
