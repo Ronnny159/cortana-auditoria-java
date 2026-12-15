@@ -7,6 +7,7 @@ import java.io.IOException;
 import java.nio.file.Files;
 import java.nio.file.Path;
 import java.util.List;
+import java.util.stream.Stream;
 
 import static org.junit.Assert.*;
 
@@ -15,8 +16,29 @@ public class AuditoriaServiceTest {
     private final OllamaClient clienteDummy = new OllamaClient("http://localhost:11434", "test-model");
 
     /**
-     * Prueba básica: directorio con un archivo .java
+     * Helper para borrar directorios recursivamente (archivos + subdirectorios).
+     * Necesario porque Files.deleteIfExists() no borra directorios no vacíos.
      */
+    private static void borrarRecursivamente(Path ruta) throws IOException {
+        if (ruta == null || !Files.exists(ruta)) {
+            return;
+        }
+        if (Files.isDirectory(ruta)) {
+            try (Stream<Path> stream = Files.walk(ruta)) {
+                stream.sorted(java.util.Comparator.reverseOrder())
+                      .forEach(p -> {
+                          try {
+                              Files.deleteIfExists(p);
+                          } catch (IOException e) {
+                              // Silenciar errores de borrado en tests
+                          }
+                      });
+            }
+        } else {
+            Files.deleteIfExists(ruta);
+        }
+    }
+
     @Test
     public void testDescubrirArchivosJavaEnDirectorioValido() throws Exception {
         Path tempDir = Files.createTempDirectory("cortana-test-");
@@ -30,14 +52,10 @@ public class AuditoriaServiceTest {
             assertEquals(1, resultados.size());
             assertEquals(archivoJava, resultados.get(0));
         } finally {
-            Files.deleteIfExists(archivoJava);
-            Files.deleteIfExists(tempDir);
+            borrarRecursivamente(tempDir);
         }
     }
 
-    /**
-     * Prueba: directorio vacío sin archivos Java
-     */
     @Test(expected = AuditoriaService.AuditoriaException.class)
     public void testDirectorioSinArchivosJavaLanzaExcepcion() throws Exception {
         Path tempDir = Files.createTempDirectory("cortana-test-vacio-");
@@ -45,13 +63,10 @@ public class AuditoriaServiceTest {
             AuditoriaService service = new AuditoriaService(clienteDummy);
             service.descubrirArchivosJava(tempDir);
         } finally {
-            Files.deleteIfExists(tempDir);
+            borrarRecursivamente(tempDir);
         }
     }
 
-    /**
-     * Prueba: directorio inexistente
-     */
     @Test(expected = AuditoriaService.AuditoriaException.class)
     public void testDirectorioInexistenteLanzaExcepcion() throws Exception {
         Path rutaFalsa = Path.of("/ruta/que/no/existe/cortana-test");
@@ -59,9 +74,6 @@ public class AuditoriaServiceTest {
         service.descubrirArchivosJava(rutaFalsa);
     }
 
-    /**
-     * Prueba: ruta que apunta a un archivo en vez de directorio
-     */
     @Test(expected = AuditoriaService.AuditoriaException.class)
     public void testRutaQueEsArchivoLanzaExcepcion() throws Exception {
         Path tempDir = Files.createTempDirectory("cortana-test-");
@@ -70,16 +82,12 @@ public class AuditoriaServiceTest {
 
         try {
             AuditoriaService service = new AuditoriaService(clienteDummy);
-            service.descubrirArchivosJava(archivo); // Pasamos archivo, no directorio
+            service.descubrirArchivosJava(archivo);
         } finally {
-            Files.deleteIfExists(archivo);
-            Files.deleteIfExists(tempDir);
+            borrarRecursivamente(tempDir);
         }
     }
 
-    /**
-     * Prueba: archivos Java en subdirectorios
-     */
     @Test
     public void testArchivosJavaEnSubdirectorios() throws Exception {
         Path tempDir = Files.createTempDirectory("cortana-test-");
@@ -99,16 +107,10 @@ public class AuditoriaServiceTest {
             assertTrue(resultados.get(0).toString().endsWith("App.java"));
             assertTrue(resultados.get(1).toString().endsWith("Modelo.java"));
         } finally {
-            Files.deleteIfExists(archivo1);
-            Files.deleteIfExists(archivo2);
-            Files.deleteIfExists(subDir);
-            Files.deleteIfExists(tempDir);
+            borrarRecursivamente(tempDir);
         }
     }
 
-    /**
-     * Prueba: archivos que no son Java deben ser ignorados
-     */
     @Test
     public void testArchivosNoJavaSonIgnorados() throws Exception {
         Path tempDir = Files.createTempDirectory("cortana-test-");
@@ -126,10 +128,7 @@ public class AuditoriaServiceTest {
             assertEquals(1, resultados.size());
             assertEquals(archivoJava, resultados.get(0));
         } finally {
-            Files.deleteIfExists(archivoJava);
-            Files.deleteIfExists(archivoTxt);
-            Files.deleteIfExists(archivoPy);
-            Files.deleteIfExists(tempDir);
+            borrarRecursivamente(tempDir);
         }
     }
 }
