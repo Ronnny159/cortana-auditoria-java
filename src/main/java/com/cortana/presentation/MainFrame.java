@@ -100,7 +100,6 @@ public class MainFrame extends JFrame {
         
         lblEstado.setPreferredSize(new Dimension(400, 24));
         barraInferior.add(lblEstado);
-        barraInferior.add(new JLabel(""));
         
         btnIniciarAuditoria.setPreferredSize(new Dimension(200, 32));
         btnIniciarAuditoria.setEnabled(false);
@@ -173,7 +172,7 @@ public class MainFrame extends JFrame {
         rutaProyectoSeleccionada = directorio;
         txtRutaProyecto.setText(directorio.toString());
         btnIniciarAuditoria.setEnabled(true);
-        lblEstado.setText("Estado: Directorio seleccionado - listo para auditar");
+        lblEstado.setText("Estado: Directorio seleccionado ");
         
         // Limpiar tabla y detalles de auditorías anteriores
         modeloTabla.setRowCount(0);
