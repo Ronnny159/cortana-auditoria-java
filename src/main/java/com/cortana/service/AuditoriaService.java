@@ -157,7 +157,11 @@ public class AuditoriaService {
         try (Stream<Path> stream = Files.walk(directorio)) {
             archivosJava = stream
                     .filter(Files::isRegularFile)
+                    // C: Excluir enlaces simbólicos para limitar el análisis al contenido real del proyecto
+                    .filter(p -> !Files.isSymbolicLink(p))
                     .filter(p -> p.toString().endsWith(".java"))
+                    // A: Orden determinista para reproducibilidad de pruebas y resultados
+                    .sorted()
                     .collect(Collectors.toList());
         } catch (IOException | UncheckedIOException e) {
             throw new AuditoriaException("No se pudo leer el directorio: " + e.getMessage(), e);
@@ -167,7 +171,8 @@ public class AuditoriaService {
             throw new AuditoriaException("El directorio no contiene archivos Java: " + directorio);
         }
 
-        return archivosJava;
+        // B: Lista inmutable para evitar modificaciones accidentales desde fuera
+        return List.copyOf(archivosJava);
     }
 
     /**
