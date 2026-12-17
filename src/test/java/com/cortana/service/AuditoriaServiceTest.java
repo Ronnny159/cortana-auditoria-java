@@ -14,6 +14,7 @@ import java.util.List;
 import java.util.Set;
 import java.util.concurrent.CountDownLatch;
 import java.util.concurrent.TimeUnit;
+import java.util.concurrent.atomic.AtomicInteger;
 import java.util.concurrent.atomic.AtomicReference;
 import java.util.stream.Stream;
 
@@ -62,38 +63,6 @@ public class AuditoriaServiceTest {
         }
     }
 
-    /**
-     * Stub que usa CountDownLatch para sincronizar la interrupción desde el test.
-     * - startLatch: el stub espera a que el test le dé permiso para empezar.
-     * - workingLatch: el test espera a confirmar que el stub está trabajando.
-     */
-    private static class OllamaClientStubSincronizado extends OllamaClient {
-        private final CountDownLatch startLatch;
-        private final CountDownLatch workingLatch;
-        private final InformeAuditoria informeFijo;
-
-        public OllamaClientStubSincronizado(CountDownLatch startLatch,
-                                            CountDownLatch workingLatch,
-                                            InformeAuditoria informeFijo) {
-            super("http://localhost:11434", "stub-sincronizado");
-            this.startLatch = startLatch;
-            this.workingLatch = workingLatch;
-            this.informeFijo = informeFijo;
-        }
-
-        @Override
-        public InformeAuditoria auditarCodigo(String codigoJava)
-                throws IOException, InterruptedException {
-            // Señalar al test que ya estamos trabajando
-            workingLatch.countDown();
-            // Esperar a que el test nos dé permiso (o nos interrumpa)
-            startLatch.await(10, TimeUnit.SECONDS);
-            // Simular trabajo largo
-            Thread.sleep(30000);
-            return informeFijo;
-        }
-    }
-
     private static class OllamaClientStubConFallos extends OllamaClient {
         private final Set<String> archivosFallidos;
         private final String mensajeError;
@@ -124,9 +93,11 @@ public class AuditoriaServiceTest {
         @Override
         public InformeAuditoria auditarCodigo(String codigoJava)
                 throws IOException, InterruptedException {
-            throw new IOException("No se pudo conectar con Ollama en http://localhost:11434");
+            // CORRECCIÓN: usar OllamaConnectionException para que se clasifique como COMUNICACION
+            throw new com.cortana.business.OllamaConnectionException(
+                    "No se pudo conectar con Ollama en http://localhost:11434");
         }
-    }
+}
 
     // ============================================================
     // HELPERS
@@ -442,7 +413,7 @@ public class AuditoriaServiceTest {
                 service.auditarArchivo(archivoJava);
                 fail("Debería haber lanzado AuditoriaException por interrupción");
             } catch (AuditoriaService.AuditoriaException e) {
-                assertTrue(e.getMessage().toLowerCase().contains("interrump"));
+                assertEquals(AuditoriaService.AuditoriaException.Tipo.INTERRUPCION, e.getTipo());
             }
 
             assertTrue("El servicio debe restaurar el flag de interrupción",
@@ -602,15 +573,13 @@ public class AuditoriaServiceTest {
 
             assertTrue("El mensaje debe mencionar Ollama no disponible",
                     excepcion.getMessage().contains("Ollama no está disponible"));
+            assertEquals(AuditoriaService.AuditoriaException.Tipo.COMUNICACION, excepcion.getTipo());
         } finally {
             Files.deleteIfExists(tempDb);
             borrarRecursivamente(tempDir);
         }
     }
 
-    /**
-     * Prueba de interrupción PREVIA: el hilo ya está interrumpido antes de empezar.
-     */
     @Test
     public void testAuditarProyectoInterrupcionPreviaDetiene() throws Exception {
         Path tempDb = Files.createTempFile("cortana-test-", ".db");
@@ -633,6 +602,7 @@ public class AuditoriaServiceTest {
 
             assertTrue("El mensaje debe mencionar cancelación",
                     excepcion.getMessage().contains("cancelada"));
+            assertEquals(AuditoriaService.AuditoriaException.Tipo.INTERRUPCION, excepcion.getTipo());
             assertTrue("El flag de interrupción debe conservarse",
                     Thread.currentThread().isInterrupted());
         } finally {
@@ -643,57 +613,76 @@ public class AuditoriaServiceTest {
     }
 
     /**
-     * === NUEVO ===
      * Prueba de interrupción DURANTE la ejecución real.
-     * Usa CountDownLatch para sincronizar: el stub espera a que el test lo interrumpa
-     * mientras está "trabajando" en un archivo.
+     * Verifica que:
+     * 1. La excepción capturada es de tipo INTERRUPCION.
+     * 2. El flag de interrupción queda activo.
+     * 3. No se procesaron TODOS los archivos (se detuvo antes).
      */
     @Test
     public void testAuditarProyectoInterrupcionDuranteEjecucion() throws Exception {
         Path tempDb = Files.createTempFile("cortana-test-", ".db");
         Path tempDir = Files.createTempDirectory("cortana-test-");
-        // Crear varios archivos para que haya trabajo pendiente tras la interrupción
-        for (int i = 0; i < 5; i++) {
+        int totalArchivos = 5;
+        for (int i = 0; i < totalArchivos; i++) {
             Files.writeString(tempDir.resolve("Archivo" + i + ".java"),
                     "public class Archivo" + i + " {}", StandardCharsets.UTF_8);
         }
 
-        // Latches para sincronizar el test con el stub
-        CountDownLatch workingLatch = new CountDownLatch(1); // el stub señala que empezó
-        CountDownLatch startLatch = new CountDownLatch(1);   // el test libera al stub
+        AtomicInteger contadorLlamadas = new AtomicInteger(0);
+        CountDownLatch workingLatch = new CountDownLatch(1);
+        CountDownLatch startLatch = new CountDownLatch(1);
+
+        OllamaClient stub = new OllamaClient("http://localhost:11434", "stub") {
+            @Override
+            public InformeAuditoria auditarCodigo(String codigoJava)
+                    throws IOException, InterruptedException {
+                contadorLlamadas.incrementAndGet();
+                workingLatch.countDown();
+                startLatch.await(10, TimeUnit.SECONDS);
+                Thread.sleep(30000);
+                return new InformeAuditoria(100, "OK", List.of());
+            }
+        };
+
+        AuditoriaService service = new AuditoriaService(stub, tempDb.toString(), "test-model", "test-v1");
+
+        AtomicReference<AuditoriaService.AuditoriaException> excepcionCapturada = new AtomicReference<>();
+        AtomicReference<Boolean> flagInterrupcionAlFinal = new AtomicReference<>(false);
 
         try {
-            OllamaClientStubSincronizado stub = new OllamaClientStubSincronizado(
-                    startLatch, workingLatch, new InformeAuditoria(100, "OK", List.of()));
-            AuditoriaService service = new AuditoriaService(stub, tempDb.toString(), "test-model", "test-v1");
-
-            // Ejecutar la auditoría en un hilo separado
             Thread hiloAuditoria = new Thread(() -> {
                 try {
                     service.auditarProyecto(tempDir);
                 } catch (AuditoriaService.AuditoriaException e) {
-                    // Esperado
+                    excepcionCapturada.set(e);
+                } finally {
+                    flagInterrupcionAlFinal.set(Thread.currentThread().isInterrupted());
                 }
             });
             hiloAuditoria.start();
 
-            // Esperar a que el stub esté trabajando (timeout 5s)
-            assertTrue("El stub debería haber empezado a trabajar",
+            assertTrue("El stub debería haber empezado",
                     workingLatch.await(5, TimeUnit.SECONDS));
 
-            // Interrumpir el hilo de auditoría MIENTRAS está trabajando
             hiloAuditoria.interrupt();
-
-            // Liberar al stub para que pueda terminar (será interrumpido en el sleep)
             startLatch.countDown();
 
-            // Esperar a que el hilo termine (timeout 10s)
             hiloAuditoria.join(10000);
             assertFalse("El hilo de auditoría debería haber terminado", hiloAuditoria.isAlive());
 
-            // Verificar que el flag de interrupción del hilo de auditoría quedó activo
-            // (no podemos verificarlo directamente desde aquí, pero verificamos que el hilo terminó)
+            assertNotNull("Debería haberse capturado una AuditoriaException", excepcionCapturada.get());
+            assertEquals("El tipo debe ser INTERRUPCION",
+                    AuditoriaService.AuditoriaException.Tipo.INTERRUPCION,
+                    excepcionCapturada.get().getTipo());
+            assertTrue("El flag de interrupción debe quedar activo",
+                    flagInterrupcionAlFinal.get());
+            assertTrue("No se debieron procesar todos los archivos (se canceló antes). Llamadas: "
+                            + contadorLlamadas.get(),
+                    contadorLlamadas.get() < totalArchivos);
+
         } finally {
+            Thread.interrupted();
             Files.deleteIfExists(tempDb);
             borrarRecursivamente(tempDir);
         }
@@ -740,7 +729,6 @@ public class AuditoriaServiceTest {
     }
 
     /**
-     * === NUEVO ===
      * Prueba de fallo de persistencia individual: si guardarInforme() falla para un archivo,
      * los demás archivos deben seguir procesándose.
      */
@@ -755,12 +743,14 @@ public class AuditoriaServiceTest {
         try {
             OllamaClientStub stub = new OllamaClientStub(new InformeAuditoria(100, "OK", List.of()));
 
-            // Subclase que falla al guardar el archivo "B.java"
             AuditoriaService serviceConFallo = new AuditoriaService(stub, tempDb.toString(), "test-model", "test-v1") {
                 @Override
                 public ResultadoArchivo guardarInforme(ResultadoArchivo resultado) throws AuditoriaException {
                     if (resultado.archivo().getFileName().toString().equals("B.java")) {
-                        throw new AuditoriaException("Simulación de fallo de persistencia en B.java");
+                        // CORRECCIÓN: constructor ahora requiere Tipo
+                        throw new AuditoriaException(
+                                "Simulación de fallo de persistencia en B.java",
+                                AuditoriaException.Tipo.PERSISTENCIA);
                     }
                     return super.guardarInforme(resultado);
                 }
@@ -768,16 +758,13 @@ public class AuditoriaServiceTest {
 
             AuditoriaService.ResultadoProyecto resultado = serviceConFallo.auditarProyecto(tempDir);
 
-            // A y C se guardaron correctamente
             assertEquals(2, resultado.totalArchivosProcesados());
-            // B falló al guardar
             assertEquals(1, resultado.totalArchivosFallidos());
             assertTrue(resultado.tieneErrores());
 
-            // Verificar que el error es el esperado
             boolean errorEnB = resultado.errores().stream()
                     .anyMatch(e -> e.archivo().getFileName().toString().equals("B.java")
-                            && e.mensaje().contains("persistencia"));
+                            && e.tipo() == AuditoriaService.AuditoriaException.Tipo.PERSISTENCIA);
             assertTrue("Debe haber un error de persistencia en B.java", errorEnB);
         } finally {
             Files.deleteIfExists(tempDb);

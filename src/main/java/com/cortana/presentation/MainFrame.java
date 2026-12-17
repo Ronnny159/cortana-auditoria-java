@@ -1,6 +1,7 @@
 package com.cortana.presentation;
 
 import com.cortana.business.OllamaClient;
+import com.cortana.modelo.Hallazgo;
 import com.cortana.service.AuditoriaService;
 
 import javax.swing.BorderFactory;
@@ -25,15 +26,8 @@ import java.io.File;
 import java.nio.file.Files;
 import java.nio.file.InvalidPathException;
 import java.nio.file.Path;
+import java.util.List;
 
-/**
- * Ventana principal de Cortana.
- * 
- * Fase 4.5: Integración completa con AuditoriaService y SwingWorker.
- * - El botón "Iniciar auditoría" ejecuta la auditoría en segundo plano.
- * - Los hallazgos se pintan en la JTable al terminar.
- * - Los errores se muestran diferenciados por tipo (comunicación vs validación).
- */
 public class MainFrame extends JFrame {
 
     private static final String DB_PATH = "data/cortana.db";
@@ -46,18 +40,18 @@ public class MainFrame extends JFrame {
     private final DefaultTableModel modeloTabla = new DefaultTableModel(
             new Object[]{"Archivo", "Severidad", "Línea", "Descripción"}, 0) {
         @Override
-        public boolean isCellEditable(int row, int column) {
-            return false;
-        }
+        public boolean isCellEditable(int row, int column) { return false; }
     };
     private final javax.swing.JTable tablaHallazgos = new javax.swing.JTable(modeloTabla);
 
     private final JTextArea txtDetalles = new JTextArea(5, 40);
-
     private final JButton btnIniciarAuditoria = new JButton("Iniciar auditoría");
+    private final JButton btnCancelar = new JButton("Cancelar");
     private final JLabel lblEstado = new JLabel("Estado: Esperando proyecto...");
 
     private Path rutaProyectoSeleccionada;
+    private SwingWorker<?, ?> workerActual;
+    private final java.util.List<HallazgoConArchivo> hallazgosMostrados = new java.util.ArrayList<>();
 
     public MainFrame() {
         super("Cortana - Auditor de Código Java");
@@ -99,12 +93,16 @@ public class MainFrame extends JFrame {
         barraInferior.setFloatable(false);
         barraInferior.setLayout(new FlowLayout(FlowLayout.LEFT, 16, 4));
         
-        lblEstado.setPreferredSize(new Dimension(400, 24));
+        lblEstado.setPreferredSize(new Dimension(450, 24));
         barraInferior.add(lblEstado);
         
-        btnIniciarAuditoria.setPreferredSize(new Dimension(200, 32));
+        btnIniciarAuditoria.setPreferredSize(new Dimension(160, 32));
         btnIniciarAuditoria.setEnabled(false);
         barraInferior.add(btnIniciarAuditoria);
+
+        btnCancelar.setPreferredSize(new Dimension(120, 32));
+        btnCancelar.setVisible(false);
+        barraInferior.add(btnCancelar);
         
         add(barraInferior, BorderLayout.SOUTH);
     }
@@ -119,12 +117,11 @@ public class MainFrame extends JFrame {
         });
 
         tablaHallazgos.getSelectionModel().addListSelectionListener(e -> {
-            if (!e.getValueIsAdjusting()) {
-                mostrarDetallesFilaSeleccionada();
-            }
+            if (!e.getValueIsAdjusting()) mostrarDetallesFilaSeleccionada();
         });
 
         btnIniciarAuditoria.addActionListener(e -> iniciarAuditoria());
+        btnCancelar.addActionListener(e -> cancelarAuditoria());
     }
 
     private void seleccionarDirectorio() {
@@ -149,7 +146,6 @@ public class MainFrame extends JFrame {
             mostrarError("La ruta seleccionada no existe:\n" + directorio);
             return;
         }
-
         if (!Files.isDirectory(directorio)) {
             mostrarError("La ruta seleccionada no es un directorio:\n" + directorio);
             return;
@@ -159,8 +155,8 @@ public class MainFrame extends JFrame {
         txtRutaProyecto.setText(directorio.toString());
         btnIniciarAuditoria.setEnabled(true);
         lblEstado.setText("Estado: Directorio seleccionado");
-        
         modeloTabla.setRowCount(0);
+        hallazgosMostrados.clear();
         txtDetalles.setText("");
     }
 
@@ -190,11 +186,9 @@ public class MainFrame extends JFrame {
         } else {
             rutaProyectoSeleccionada = null;
             btnIniciarAuditoria.setEnabled(false);
-            if (Files.exists(ruta)) {
-                lblEstado.setText("Estado: La ruta existe pero no es un directorio");
-            } else {
-                lblEstado.setText("Estado: El directorio no existe");
-            }
+            lblEstado.setText(Files.exists(ruta)
+                    ? "Estado: La ruta existe pero no es un directorio"
+                    : "Estado: El directorio no existe");
         }
     }
 
@@ -204,41 +198,55 @@ public class MainFrame extends JFrame {
             return;
         }
 
-        btnIniciarAuditoria.setEnabled(false);
-        btnExaminar.setEnabled(false);
-        txtRutaProyecto.setEditable(false);
-        lblEstado.setText("Estado: Auditando... (esto puede tardar varios minutos)");
-        modeloTabla.setRowCount(0);
-        txtDetalles.setText("");
+        entrarModoAuditoria();
 
         OllamaClient cliente = new OllamaClient("http://localhost:11434", MODELO_USADO);
-        AuditoriaService servicio = new AuditoriaService(cliente, DB_PATH, MODELO_USADO, VERSION_PROMPT);
+        final AuditoriaService servicio = new AuditoriaService(cliente, DB_PATH, MODELO_USADO, VERSION_PROMPT);
+        final Path ruta = rutaProyectoSeleccionada;
 
-        SwingWorker<AuditoriaService.ResultadoProyecto, Void> worker = 
+        SwingWorker<AuditoriaService.ResultadoProyecto, String> worker = 
             new SwingWorker<>() {
-                private AuditoriaService.AuditoriaException error;
+                private AuditoriaService.AuditoriaException errorFatal;
 
                 @Override
                 protected AuditoriaService.ResultadoProyecto doInBackground() throws Exception {
                     try {
-                        return servicio.auditarProyecto(rutaProyectoSeleccionada);
+                        return servicio.auditarProyecto(ruta,
+                                (actual, total, nombre) -> publish(
+                                        String.format("Estado: Auditando archivo %d/%d: %s",
+                                                actual, total, nombre)));
                     } catch (AuditoriaService.AuditoriaException e) {
-                        error = e;
+                        // CORRECCIÓN: referencia completa al enum anidado
+                        if (e.getTipo() == AuditoriaService.AuditoriaException.Tipo.INTERRUPCION) {
+                            return null;
+                        }
+                        errorFatal = e;
                         return null;
                     }
                 }
 
                 @Override
-                protected void done() {
-                    btnIniciarAuditoria.setEnabled(true);
-                    btnExaminar.setEnabled(true);
-                    txtRutaProyecto.setEditable(true);
+                protected void process(List<String> chunks) {
+                    if (!chunks.isEmpty()) {
+                        lblEstado.setText(chunks.get(chunks.size() - 1));
+                    }
+                }
 
-                    if (error != null) {
-                        lblEstado.setText("Estado: Error en la auditoría");
+                @Override
+                protected void done() {
+                    salirModoAuditoria();
+                    workerActual = null;
+
+                    if (isCancelled()) {
+                        lblEstado.setText("Estado: Auditoría cancelada por el usuario");
+                        return;
+                    }
+
+                    if (errorFatal != null) {
+                        lblEstado.setText("Estado: Error fatal en la auditoría");
                         JOptionPane.showMessageDialog(
                             MainFrame.this,
-                            "Error durante la auditoría:\n" + error.getMessage(),
+                            "La auditoría se detuvo por un error:\n\n" + errorFatal.getMessage(),
                             "Error de auditoría",
                             JOptionPane.ERROR_MESSAGE
                         );
@@ -247,7 +255,9 @@ public class MainFrame extends JFrame {
 
                     try {
                         AuditoriaService.ResultadoProyecto resultado = get();
-                        mostrarResultados(resultado);
+                        if (resultado != null) {
+                            mostrarResultados(resultado);
+                        }
                     } catch (Exception e) {
                         lblEstado.setText("Estado: Error inesperado");
                         JOptionPane.showMessageDialog(
@@ -260,128 +270,128 @@ public class MainFrame extends JFrame {
                 }
             };
 
+        workerActual = worker;
         worker.execute();
+    }
+
+    private void cancelarAuditoria() {
+        if (workerActual != null && !workerActual.isDone()) {
+            workerActual.cancel(true);
+            lblEstado.setText("Estado: Cancelando auditoría...");
+        }
+    }
+
+    private void entrarModoAuditoria() {
+        btnIniciarAuditoria.setEnabled(false);
+        btnExaminar.setEnabled(false);
+        txtRutaProyecto.setEditable(false);
+        btnCancelar.setVisible(true);
+        modeloTabla.setRowCount(0);
+        hallazgosMostrados.clear();
+        txtDetalles.setText("");
+        lblEstado.setText("Estado: Iniciando auditoría...");
+    }
+
+    private void salirModoAuditoria() {
+        btnIniciarAuditoria.setEnabled(rutaProyectoSeleccionada != null);
+        btnExaminar.setEnabled(true);
+        txtRutaProyecto.setEditable(true);
+        btnCancelar.setVisible(false);
     }
 
     private void mostrarResultados(AuditoriaService.ResultadoProyecto resultado) {
         for (AuditoriaService.ResultadoArchivo ra : resultado.resultados()) {
-            for (com.cortana.modelo.Hallazgo h : ra.informe().hallazgos()) {
+            String nombreArchivo = ra.archivo().getFileName().toString();
+            for (Hallazgo h : ra.informe().hallazgos()) {
                 modeloTabla.addRow(new Object[]{
-                    ra.archivo().getFileName().toString(),
-                    h.severidad(),
-                    h.linea(),
-                    h.descripcion()
+                        nombreArchivo, h.severidad(), h.linea(), h.descripcion()
                 });
+                hallazgosMostrados.add(new HallazgoConArchivo(nombreArchivo, h));
             }
         }
 
-        int totalHallazgos = resultado.resultados().stream()
-            .mapToInt(ra -> ra.informe().hallazgos().size())
-            .sum();
-        
-        String mensaje = String.format(
-            "Estado: Auditoría completada - %d archivos procesados, %d hallazgos, %d errores",
+        int totalHallazgos = hallazgosMostrados.size();
+        lblEstado.setText(String.format(
+            "Estado: Auditoría completada - %d archivos, %d hallazgos, %d errores",
             resultado.totalArchivosProcesados(),
             totalHallazgos,
             resultado.totalArchivosFallidos()
-        );
-        lblEstado.setText(mensaje);
+        ));
 
         if (resultado.tieneErrores()) {
-            StringBuilder sbErroresComunicacion = new StringBuilder();
-            StringBuilder sbErroresValidacion = new StringBuilder();
-            StringBuilder sbOtrosErrores = new StringBuilder();
-            
-            for (AuditoriaService.ErrorArchivo ea : resultado.errores()) {
-                String mensajeError = ea.mensaje();
-                if (mensajeError.startsWith("[COMUNICACIÓN]")) {
-                    sbErroresComunicacion.append("• ").append(ea.archivo().getFileName())
-                        .append(": ").append(mensajeError.substring("[COMUNICACIÓN] ".length())).append("\n");
-                } else if (mensajeError.startsWith("[VALIDACIÓN]")) {
-                    sbErroresValidacion.append("• ").append(ea.archivo().getFileName())
-                        .append(": ").append(mensajeError.substring("[VALIDACIÓN] ".length())).append("\n");
-                } else {
-                    sbOtrosErrores.append("• ").append(ea.archivo().getFileName())
-                        .append(": ").append(mensajeError).append("\n");
-                }
-            }
-            
-            StringBuilder resumen = new StringBuilder();
-            if (sbErroresComunicacion.length() > 0) {
-                resumen.append("FALLOS DE COMUNICACIÓN CON OLLAMA\n");
-                resumen.append("El servidor no respondió o no estaba disponible:\n");
-                resumen.append(sbErroresComunicacion).append("\n");
-            }
-            if (sbErroresValidacion.length() > 0) {
-                resumen.append("RESPUESTAS QUE NO CUMPLEN EL CONTRATO\n");
-                resumen.append("Ollama respondió, pero su salida no es válida:\n");
-                resumen.append(sbErroresValidacion).append("\n");
-            }
-            if (sbOtrosErrores.length() > 0) {
-                resumen.append("OTROS ERRORES\n");
-                resumen.append(sbOtrosErrores);
-            }
-            
-            JOptionPane.showMessageDialog(
-                this,
-                resumen.toString().trim(),
-                "Errores en la auditoría",
-                JOptionPane.WARNING_MESSAGE
-            );
+            mostrarErroresClasificados(resultado.errores());
         }
+    }
+
+    private void mostrarErroresClasificados(List<AuditoriaService.ErrorArchivo> errores) {
+        StringBuilder sbComunicacion = new StringBuilder();
+        StringBuilder sbValidacion = new StringBuilder();
+        StringBuilder sbPersistencia = new StringBuilder();
+        StringBuilder sbOtros = new StringBuilder();
+
+        for (AuditoriaService.ErrorArchivo ea : errores) {
+            String linea = "• " + ea.archivo().getFileName() + ": " + ea.mensaje() + "\n";
+            switch (ea.tipo()) {
+                case COMUNICACION -> sbComunicacion.append(linea);
+                case VALIDACION -> sbValidacion.append(linea);
+                case PERSISTENCIA -> sbPersistencia.append(linea);
+                default -> sbOtros.append(linea);
+            }
+        }
+
+        StringBuilder resumen = new StringBuilder();
+        if (sbComunicacion.length() > 0) {
+            resumen.append("FALLOS DE COMUNICACIÓN CON OLLAMA\n");
+            resumen.append("El servidor no respondió o no estaba disponible:\n");
+            resumen.append(sbComunicacion).append("\n");
+        }
+        if (sbValidacion.length() > 0) {
+            resumen.append("RESPUESTAS QUE NO CUMPLEN EL CONTRATO\n");
+            resumen.append("Ollama respondió, pero su salida no es válida:\n");
+            resumen.append(sbValidacion).append("\n");
+        }
+        if (sbPersistencia.length() > 0) {
+            resumen.append("FALLOS DE PERSISTENCIA\n");
+            resumen.append("No se pudo guardar el informe en SQLite:\n");
+            resumen.append(sbPersistencia).append("\n");
+        }
+        if (sbOtros.length() > 0) {
+            resumen.append("OTROS ERRORES\n");
+            resumen.append(sbOtros);
+        }
+
+        JOptionPane.showMessageDialog(this, resumen.toString().trim(),
+                "Errores en la auditoría", JOptionPane.WARNING_MESSAGE);
     }
 
     private void mostrarDetallesFilaSeleccionada() {
         int fila = tablaHallazgos.getSelectedRow();
-        if (fila == -1) {
+        if (fila == -1 || fila >= hallazgosMostrados.size()) {
             txtDetalles.setText("");
             return;
         }
-        String descripcion = (String) modeloTabla.getValueAt(fila, 3);
-        txtDetalles.setText(descripcion != null ? descripcion : "");
-    }
-
-    private void mostrarError(String mensaje) {
-        JOptionPane.showMessageDialog(
-                this,
-                mensaje,
-                "Ruta inválida",
-                JOptionPane.WARNING_MESSAGE
+        HallazgoConArchivo hca = hallazgosMostrados.get(fila);
+        Hallazgo h = hca.hallazgo();
+        txtDetalles.setText(
+            "Archivo: " + hca.nombreArchivo() + "\n" +
+            "Severidad: " + h.severidad() + " | Línea: " + h.linea() + "\n\n" +
+            "PROBLEMA:\n" + h.descripcion() + "\n\n" +
+            "SOLUCIÓN RECOMENDADA:\n" + h.recomendacion()
         );
     }
 
-    public Path getRutaProyectoSeleccionada() {
-        return rutaProyectoSeleccionada;
+    private void mostrarError(String mensaje) {
+        JOptionPane.showMessageDialog(this, mensaje, "Ruta inválida", JOptionPane.WARNING_MESSAGE);
     }
 
-    public JButton getBtnIniciarAuditoria() {
-        return btnIniciarAuditoria;
-    }
-
-    public JLabel getLblEstado() {
-        return lblEstado;
-    }
-
-    public DefaultTableModel getModeloTabla() {
-        return modeloTabla;
-    }
-
-    public javax.swing.JTable getTablaHallazgos() {
-        return tablaHallazgos;
-    }
-
-    public JTextArea getTxtDetalles() {
-        return txtDetalles;
-    }
+    private record HallazgoConArchivo(String nombreArchivo, Hallazgo hallazgo) {}
 
     public static void mostrar() {
         SwingUtilities.invokeLater(() -> {
             try {
                 javax.swing.UIManager.setLookAndFeel(
                         javax.swing.UIManager.getSystemLookAndFeelClassName());
-            } catch (Exception e) {
-                // Fallback al look and feel por defecto
-            }
+            } catch (Exception e) { /* fallback */ }
             MainFrame frame = new MainFrame();
             frame.setVisible(true);
         });

@@ -20,15 +20,6 @@ import java.util.List;
 import java.util.Objects;
 import java.util.Set;
 
-/**
- * Intermediario entre la interfaz gráfica y las capas de negocio/persistencia.
- * 
- * NO depende de Swing. Puede probarse de forma independiente.
- * 
- * Política de enlaces simbólicos:
- * - Se EXCLUYEN los enlaces simbólicos a archivos.
- * - Motivación: limitar el análisis al contenido real del proyecto.
- */
 public class AuditoriaService {
 
     private final OllamaClient ollamaClient;
@@ -43,15 +34,9 @@ public class AuditoriaService {
         Objects.requireNonNull(modeloUsado, "modeloUsado no puede ser nulo");
         Objects.requireNonNull(versionPrompt, "versionPrompt no puede ser nulo");
 
-        if (dbPath.isBlank()) {
-            throw new IllegalArgumentException("dbPath no puede estar vacío");
-        }
-        if (modeloUsado.isBlank()) {
-            throw new IllegalArgumentException("modeloUsado no puede estar vacío");
-        }
-        if (versionPrompt.isBlank()) {
-            throw new IllegalArgumentException("versionPrompt no puede estar vacío");
-        }
+        if (dbPath.isBlank()) throw new IllegalArgumentException("dbPath no puede estar vacío");
+        if (modeloUsado.isBlank()) throw new IllegalArgumentException("modeloUsado no puede estar vacío");
+        if (versionPrompt.isBlank()) throw new IllegalArgumentException("versionPrompt no puede estar vacío");
 
         this.ollamaClient = ollamaClient;
         this.dbPath = dbPath;
@@ -87,32 +72,53 @@ public class AuditoriaService {
             errores = List.copyOf(errores);
         }
 
-        public int totalArchivosProcesados() {
-            return resultados.size();
-        }
-
-        public int totalArchivosFallidos() {
-            return errores.size();
-        }
-
-        public boolean tieneErrores() {
-            return !errores.isEmpty();
-        }
+        public int totalArchivosProcesados() { return resultados.size(); }
+        public int totalArchivosFallidos() { return errores.size(); }
+        public boolean tieneErrores() { return !errores.isEmpty(); }
     }
 
     public record ErrorArchivo(
             Path archivo,
-            String mensaje
+            String mensaje,
+            AuditoriaException.Tipo tipo
     ) {}
 
+    /**
+     * Excepción tipada: el tipo permite clasificar errores SIN analizar el texto del mensaje.
+     */
     public static class AuditoriaException extends Exception {
-        public AuditoriaException(String mensaje, Throwable causa) {
-            super(mensaje, causa);
+        public enum Tipo {
+            COMUNICACION,    // No se pudo hablar con Ollama (timeout, conexión rechazada)
+            VALIDACION,      // Ollama respondió pero su JSON no cumple el contrato
+            IO,              // Error de lectura/escritura de archivos
+            INTERRUPCION,    // El hilo fue cancelado
+            PERSISTENCIA,    // Error al guardar en SQLite
+            OTRO
         }
 
-        public AuditoriaException(String mensaje) {
+        private final Tipo tipo;
+
+        public AuditoriaException(String mensaje, Tipo tipo) {
             super(mensaje);
+            this.tipo = tipo;
         }
+
+        public AuditoriaException(String mensaje, Tipo tipo, Throwable causa) {
+            super(mensaje, causa);
+            this.tipo = tipo;
+        }
+
+        public Tipo getTipo() {
+            return tipo;
+        }
+    }
+
+    /**
+     * Callback para reportar progreso durante la auditoría de un proyecto.
+     */
+    @FunctionalInterface
+    public interface ProgresoAuditoria {
+        void onArchivo(int actual, int total, String nombreArchivo);
     }
 
     // ============================================================
@@ -121,13 +127,13 @@ public class AuditoriaService {
 
     public List<Path> descubrirArchivosJava(Path directorio) throws AuditoriaException {
         if (directorio == null) {
-            throw new AuditoriaException("El directorio no puede ser nulo");
+            throw new AuditoriaException("El directorio no puede ser nulo", AuditoriaException.Tipo.IO);
         }
         if (!Files.exists(directorio)) {
-            throw new AuditoriaException("El directorio no existe: " + directorio);
+            throw new AuditoriaException("El directorio no existe: " + directorio, AuditoriaException.Tipo.IO);
         }
         if (!Files.isDirectory(directorio)) {
-            throw new AuditoriaException("La ruta no es un directorio: " + directorio);
+            throw new AuditoriaException("La ruta no es un directorio: " + directorio, AuditoriaException.Tipo.IO);
         }
 
         Set<String> directoriosExcluidos = Set.of(
@@ -166,11 +172,13 @@ public class AuditoriaService {
                 }
             });
         } catch (IOException e) {
-            throw new AuditoriaException("No se pudo leer el directorio: " + e.getMessage(), e);
+            throw new AuditoriaException("No se pudo leer el directorio: " + e.getMessage(),
+                    AuditoriaException.Tipo.IO, e);
         }
 
         if (archivosJava.isEmpty()) {
-            throw new AuditoriaException("El directorio no contiene archivos Java: " + directorio);
+            throw new AuditoriaException("El directorio no contiene archivos Java: " + directorio,
+                    AuditoriaException.Tipo.IO);
         }
 
         Collections.sort(archivosJava);
@@ -179,30 +187,31 @@ public class AuditoriaService {
 
     public ResultadoArchivo auditarArchivo(Path archivoJava) throws AuditoriaException {
         if (archivoJava == null) {
-            throw new AuditoriaException("La ruta del archivo no puede ser nula");
+            throw new AuditoriaException("La ruta del archivo no puede ser nula", AuditoriaException.Tipo.IO);
         }
         if (!Files.exists(archivoJava)) {
-            throw new AuditoriaException("El archivo no existe: " + archivoJava);
+            throw new AuditoriaException("El archivo no existe: " + archivoJava, AuditoriaException.Tipo.IO);
         }
         if (!Files.isRegularFile(archivoJava)) {
-            throw new AuditoriaException("La ruta no es un archivo regular: " + archivoJava);
+            throw new AuditoriaException("La ruta no es un archivo regular: " + archivoJava, AuditoriaException.Tipo.IO);
         }
         if (Files.isSymbolicLink(archivoJava)) {
-            throw new AuditoriaException("Los enlaces simbólicos no se auditan: " + archivoJava);
+            throw new AuditoriaException("Los enlaces simbólicos no se auditan: " + archivoJava, AuditoriaException.Tipo.IO);
         }
         if (!archivoJava.toString().endsWith(".java")) {
-            throw new AuditoriaException("El archivo no tiene extensión .java: " + archivoJava);
+            throw new AuditoriaException("El archivo no tiene extensión .java: " + archivoJava, AuditoriaException.Tipo.IO);
         }
 
         String contenido;
         try {
             contenido = Files.readString(archivoJava, java.nio.charset.StandardCharsets.UTF_8);
         } catch (IOException e) {
-            throw new AuditoriaException("[ERROR_IO] No se pudo leer el archivo: " + e.getMessage(), e);
+            throw new AuditoriaException("No se pudo leer el archivo: " + e.getMessage(),
+                    AuditoriaException.Tipo.IO, e);
         }
 
         if (contenido.isBlank()) {
-            throw new AuditoriaException("El archivo está vacío: " + archivoJava);
+            throw new AuditoriaException("El archivo está vacío: " + archivoJava, AuditoriaException.Tipo.IO);
         }
 
         String hash = HashUtil.sha256(contenido);
@@ -211,14 +220,15 @@ public class AuditoriaService {
         try {
             informe = ollamaClient.auditarCodigo(contenido);
         } catch (OllamaConnectionException e) {
-            throw new AuditoriaException("[COMUNICACIÓN] " + e.getMessage(), e);
+            throw new AuditoriaException(e.getMessage(), AuditoriaException.Tipo.COMUNICACION, e);
         } catch (OllamaValidationException e) {
-            throw new AuditoriaException("[VALIDACIÓN] " + e.getMessage(), e);
+            throw new AuditoriaException(e.getMessage(), AuditoriaException.Tipo.VALIDACION, e);
         } catch (IOException e) {
-            throw new AuditoriaException("[ERROR_IO] " + e.getMessage(), e);
+            throw new AuditoriaException(e.getMessage(), AuditoriaException.Tipo.IO, e);
         } catch (InterruptedException e) {
             Thread.currentThread().interrupt();
-            throw new AuditoriaException("[INTERRUPCIÓN] La auditoría fue interrumpida: " + e.getMessage(), e);
+            throw new AuditoriaException("La auditoría fue interrumpida",
+                    AuditoriaException.Tipo.INTERRUPCION, e);
         }
 
         return new ResultadoArchivo(archivoJava, hash, null, informe);
@@ -226,13 +236,13 @@ public class AuditoriaService {
 
     public ResultadoArchivo guardarInforme(ResultadoArchivo resultado) throws AuditoriaException {
         if (resultado == null) {
-            throw new AuditoriaException("El resultado no puede ser nulo");
+            throw new AuditoriaException("El resultado no puede ser nulo", AuditoriaException.Tipo.PERSISTENCIA);
         }
         if (resultado.informe() == null) {
-            throw new AuditoriaException("El informe del resultado no puede ser nulo");
+            throw new AuditoriaException("El informe del resultado no puede ser nulo", AuditoriaException.Tipo.PERSISTENCIA);
         }
         if (resultado.hashCodigo() == null || !HashUtil.esHashSha256Valido(resultado.hashCodigo())) {
-            throw new AuditoriaException("El hash del resultado no es válido");
+            throw new AuditoriaException("El hash del resultado no es válido", AuditoriaException.Tipo.PERSISTENCIA);
         }
 
         try (DatabaseConnection db = new DatabaseConnection(dbPath)) {
@@ -254,21 +264,43 @@ public class AuditoriaService {
             );
 
         } catch (java.sql.SQLException e) {
-            throw new AuditoriaException("Error al persistir el informe o abrir la base de datos: " + e.getMessage(), e);
+            throw new AuditoriaException("Error al persistir el informe: " + e.getMessage(),
+                    AuditoriaException.Tipo.PERSISTENCIA, e);
         }
     }
 
+    /**
+     * Versión sin callback (retrocompatible).
+     */
     public ResultadoProyecto auditarProyecto(Path directorioProyecto) throws AuditoriaException {
+        return auditarProyecto(directorioProyecto, null);
+    }
+
+    /**
+     * Versión con callback de progreso. El callback se invoca ANTES de procesar cada archivo.
+     */
+    public ResultadoProyecto auditarProyecto(Path directorioProyecto, ProgresoAuditoria progreso)
+            throws AuditoriaException {
         List<Path> archivos = descubrirArchivosJava(directorioProyecto);
 
         List<ResultadoArchivo> resultados = new ArrayList<>();
         List<ErrorArchivo> errores = new ArrayList<>();
         int erroresConexionConsecutivos = 0;
+        int total = archivos.size();
+        int actual = 0;
 
         for (Path archivo : archivos) {
+            actual++;
+
             if (Thread.currentThread().isInterrupted()) {
                 Thread.currentThread().interrupt();
-                throw new AuditoriaException("La auditoría del proyecto fue cancelada por interrupción");
+                throw new AuditoriaException("La auditoría del proyecto fue cancelada por interrupción",
+                        AuditoriaException.Tipo.INTERRUPCION);
+            }
+
+            // Reportar progreso ANTES de procesar
+            if (progreso != null) {
+                progreso.onArchivo(actual, total, archivo.getFileName().toString());
             }
 
             try {
@@ -278,25 +310,30 @@ public class AuditoriaService {
                 erroresConexionConsecutivos = 0;
 
             } catch (AuditoriaException e) {
-                if (Thread.currentThread().isInterrupted()) {
+                // Si es interrupción, propagar inmediatamente (no continuar)
+                if (e.getTipo() == AuditoriaException.Tipo.INTERRUPCION
+                        || Thread.currentThread().isInterrupted()) {
                     Thread.currentThread().interrupt();
                     throw new AuditoriaException(
-                            "La auditoría del proyecto fue cancelada por interrupción", e);
+                            "La auditoría del proyecto fue cancelada por interrupción",
+                            AuditoriaException.Tipo.INTERRUPCION, e);
                 }
 
-                if (esErrorDeConexion(e)) {
+                // Clasificar por tipo de excepción, NO por texto
+                if (e.getTipo() == AuditoriaException.Tipo.COMUNICACION) {
                     erroresConexionConsecutivos++;
                     if (erroresConexionConsecutivos >= 2) {
                         throw new AuditoriaException(
                                 "Ollama no está disponible tras " + erroresConexionConsecutivos
                                 + " intentos. Deteniendo la auditoría. "
-                                + "Verifica que el servidor esté ejecutándose.", e);
+                                + "Verifica que el servidor esté ejecutándose.",
+                                AuditoriaException.Tipo.COMUNICACION, e);
                     }
                 } else {
                     erroresConexionConsecutivos = 0;
                 }
 
-                errores.add(new ErrorArchivo(archivo, e.getMessage()));
+                errores.add(new ErrorArchivo(archivo, e.getMessage(), e.getTipo()));
             }
         }
 
@@ -304,28 +341,7 @@ public class AuditoriaService {
                 modeloUsado, versionPrompt);
     }
 
-    private boolean esErrorDeConexion(AuditoriaException e) {
-        String mensaje = e.getMessage() == null ? "" : e.getMessage().toLowerCase();
-        return mensaje.contains("[comunicación]")
-                || mensaje.contains("no se pudo conectar")
-                || mensaje.contains("connection refused")
-                || mensaje.contains("connectexception")
-                || mensaje.contains("timed out");
-    }
-
-    // ============================================================
-    // GETTERS DE TRAZABILIDAD
-    // ============================================================
-
-    public String getModeloUsado() {
-        return modeloUsado;
-    }
-
-    public String getVersionPrompt() {
-        return versionPrompt;
-    }
-
-    public String getDbPath() {
-        return dbPath;
-    }
+    public String getModeloUsado() { return modeloUsado; }
+    public String getVersionPrompt() { return versionPrompt; }
+    public String getDbPath() { return dbPath; }
 }

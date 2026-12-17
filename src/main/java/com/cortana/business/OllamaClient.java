@@ -54,20 +54,16 @@ public class OllamaClient {
                 .uri(URI.create(baseURI + "/api/generate"))
                 .timeout(Duration.ofMinutes(5))
                 .header("Content-Type", "application/json")
-                .POST(HttpRequest.BodyPublishers.ofString(
-                        gson.toJson(requestBody)))
+                .POST(HttpRequest.BodyPublishers.ofString(gson.toJson(requestBody)))
                 .build();
 
         try {
             HttpResponse<String> response = httpClient.send(
-                    request,
-                    HttpResponse.BodyHandlers.ofString()
-            );
+                    request, HttpResponse.BodyHandlers.ofString());
 
             if (response.statusCode() != 200) {
                 throw new OllamaConnectionException(
-                        "Ollama respondió con código HTTP " + response.statusCode()
-                );
+                        "Ollama respondió con código HTTP " + response.statusCode());
             }
 
             return parseOllamaResponse(response.body());
@@ -83,7 +79,6 @@ public class OllamaClient {
     }
 
     public InformeAuditoria auditarCodigo(String codigoJava) throws IOException, InterruptedException {
-        // PUNTO 3: prompt reforzado con lista explícita de severidades
         String prompt = """
                 Eres Cortana, un sistema experto de auditoría de código Java.
                 Analiza el siguiente código y responde ÚNICAMENTE con un objeto JSON válido.
@@ -149,7 +144,7 @@ public class OllamaClient {
         }
     }
 
-    InformeAuditoria validarYParsearInforme(String jsonRaw) throws IOException {
+    public InformeAuditoria validarYParsearInforme(String jsonRaw) throws IOException {
         JsonObject apiResponse;
         try {
             apiResponse = gson.fromJson(jsonRaw, JsonObject.class);
@@ -173,7 +168,7 @@ public class OllamaClient {
         return parsearInformeEstricto(cleanJson);
     }
 
-    InformeAuditoria parsearInformeEstricto(String cleanJson) throws IOException {
+    public InformeAuditoria parsearInformeEstricto(String cleanJson) throws IOException {
         JsonObject root;
         try {
             root = gson.fromJson(cleanJson, JsonObject.class);
@@ -249,10 +244,25 @@ public class OllamaClient {
                         "El hallazgo en índice " + i + " tiene una recomendación vacía.");
             }
             
-            hallazgos.add(new Hallazgo(severidad.toUpperCase(), linea, descripcion, recomendacion));
+            // NORMALIZACIÓN: CRITICO → CRÍTICO (contrato uniforme)
+            hallazgos.add(new Hallazgo(
+                    normalizarSeveridad(severidad), linea, descripcion, recomendacion));
         }
 
         return new InformeAuditoria(puntuacion, resumen, hallazgos);
+    }
+
+    /**
+     * Normaliza la severidad a su forma canónica con tilde.
+     * Esto garantiza que en toda la aplicación solo exista "CRÍTICO" (no "CRITICO").
+     */
+    private static String normalizarSeveridad(String severidad) {
+        if (severidad == null) return null;
+        String upper = severidad.toUpperCase();
+        if (upper.equals("CRITICO")) {
+            return "CRÍTICO";
+        }
+        return upper;
     }
 
     private OllamaResponse parseOllamaResponse(String json) throws IOException {
