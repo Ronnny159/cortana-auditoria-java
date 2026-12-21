@@ -935,4 +935,36 @@ public class AuditoriaServiceTest {
             borrarRecursivamente(tempDir);
         }
     }
+    /**
+     * Escenario 11: fallo en consulta de caché debe propagar error, no silenciarlo.
+     */
+    @Test
+    public void testFalloEnConsultaDeCachePropagaError() throws Exception {
+        Path tempDb = Files.createTempFile("cortana-test-", ".db");
+        Path tempDir = Files.createTempDirectory("cortana-test-");
+        Path archivoJava = tempDir.resolve("Test.java");
+        Files.writeString(archivoJava, "public class Test {}", StandardCharsets.UTF_8);
+
+        try {
+            OllamaClientStub stub = new OllamaClientStub(new InformeAuditoria(100, "OK", List.of()));
+            
+            // Service con ruta de BD inválida para forzar error de caché
+            AuditoriaService service = new AuditoriaService(stub, "/ruta/invalida/cortana.db", "test-model", "test-v1");
+
+            AuditoriaService.AuditoriaException excepcion = assertThrows(
+                    AuditoriaService.AuditoriaException.class,
+                    () -> service.auditarArchivo(archivoJava)
+            );
+
+            assertEquals("El tipo debe ser PERSISTENCIA",
+                    AuditoriaService.AuditoriaException.Tipo.PERSISTENCIA,
+                    excepcion.getTipo());
+            assertTrue("El mensaje debe mencionar caché o BD",
+                    excepcion.getMessage().toLowerCase().contains("caché") 
+                    || excepcion.getMessage().toLowerCase().contains("base de datos"));
+        } finally {
+            Files.deleteIfExists(tempDb);
+            borrarRecursivamente(tempDir);
+        }
+    }
 }
