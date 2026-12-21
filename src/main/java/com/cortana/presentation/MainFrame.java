@@ -46,8 +46,8 @@ public class MainFrame extends JFrame {
 
     private final JTextArea txtDetalles = new JTextArea(5, 40);
     private final JButton btnIniciarAuditoria = new JButton("Iniciar auditoría");
-    private final JButton btnVerHistorial = new JButton("Ver historial");
     private final JButton btnCancelar = new JButton("Cancelar");
+    private final JButton btnVerHistorial = new JButton("Ver historial");
     private final JLabel lblEstado = new JLabel("Estado: Esperando proyecto...");
 
     private Path rutaProyectoSeleccionada;
@@ -93,22 +93,22 @@ public class MainFrame extends JFrame {
         JToolBar barraInferior = new JToolBar();
         barraInferior.setFloatable(false);
         barraInferior.setLayout(new FlowLayout(FlowLayout.LEFT, 16, 4));
-        
+
         lblEstado.setPreferredSize(new Dimension(450, 24));
         barraInferior.add(lblEstado);
-        
+
         btnIniciarAuditoria.setPreferredSize(new Dimension(160, 32));
         btnIniciarAuditoria.setEnabled(false);
         barraInferior.add(btnIniciarAuditoria);
 
-        btnVerHistorial.setPreferredSize(new Dimension(140, 32));
-        btnVerHistorial.setEnabled(false); // Solo habilitado si hay auditorías
-        barraInferior.add(btnVerHistorial);
-
         btnCancelar.setPreferredSize(new Dimension(120, 32));
         btnCancelar.setVisible(false);
         barraInferior.add(btnCancelar);
-        
+
+        btnVerHistorial.setPreferredSize(new Dimension(140, 32));
+        btnVerHistorial.setEnabled(false);
+        barraInferior.add(btnVerHistorial);
+
         add(barraInferior, BorderLayout.SOUTH);
     }
 
@@ -135,7 +135,7 @@ public class MainFrame extends JFrame {
         chooser.setFileSelectionMode(JFileChooser.DIRECTORIES_ONLY);
         chooser.setDialogTitle("Seleccionar proyecto Java");
         chooser.setAcceptAllFileFilterUsed(false);
-        
+
         if (rutaProyectoSeleccionada != null) {
             chooser.setCurrentDirectory(rutaProyectoSeleccionada.toFile());
         }
@@ -210,7 +210,7 @@ public class MainFrame extends JFrame {
         final AuditoriaService servicio = new AuditoriaService(cliente, DB_PATH, MODELO_USADO, VERSION_PROMPT);
         final Path ruta = rutaProyectoSeleccionada;
 
-        SwingWorker<AuditoriaService.ResultadoProyecto, String> worker = 
+        SwingWorker<AuditoriaService.ResultadoProyecto, String> worker =
             new SwingWorker<>() {
                 private AuditoriaService.AuditoriaException errorFatal;
 
@@ -222,7 +222,6 @@ public class MainFrame extends JFrame {
                                         String.format("Estado: Auditando archivo %d/%d: %s",
                                                 actual, total, nombre)));
                     } catch (AuditoriaService.AuditoriaException e) {
-                        // CORRECCIÓN: referencia completa al enum anidado
                         if (e.getTipo() == AuditoriaService.AuditoriaException.Tipo.INTERRUPCION) {
                             return null;
                         }
@@ -292,6 +291,7 @@ public class MainFrame extends JFrame {
         btnExaminar.setEnabled(false);
         txtRutaProyecto.setEditable(false);
         btnCancelar.setVisible(true);
+        btnVerHistorial.setEnabled(false);
         modeloTabla.setRowCount(0);
         hallazgosMostrados.clear();
         txtDetalles.setText("");
@@ -303,6 +303,7 @@ public class MainFrame extends JFrame {
         btnExaminar.setEnabled(true);
         txtRutaProyecto.setEditable(true);
         btnCancelar.setVisible(false);
+        btnVerHistorial.setEnabled(true);
     }
 
     private void mostrarResultados(AuditoriaService.ResultadoProyecto resultado) {
@@ -326,7 +327,6 @@ public class MainFrame extends JFrame {
 
         if (resultado.tieneErrores()) {
             mostrarErroresClasificados(resultado.errores());
-            btnVerHistorial.setEnabled(true);
         }
     }
 
