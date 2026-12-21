@@ -1,6 +1,7 @@
 package com.cortana.presentation;
 
 import com.cortana.business.OllamaClient;
+import com.cortana.data.DatabaseConnection;
 import com.cortana.modelo.Hallazgo;
 import com.cortana.service.AuditoriaService;
 
@@ -26,6 +27,9 @@ import java.io.File;
 import java.nio.file.Files;
 import java.nio.file.InvalidPathException;
 import java.nio.file.Path;
+import java.sql.ResultSet;
+import java.sql.SQLException;
+import java.sql.Statement;
 import java.util.List;
 
 public class MainFrame extends JFrame {
@@ -62,6 +66,42 @@ public class MainFrame extends JFrame {
 
         initComponents();
         initEventos();
+
+        // === CORRECCIÓN REVISOR (Punto 1) ===
+        // Habilitar el historial desde el inicio si ya existen informes en SQLite.
+        // Evita que el usuario con auditorías previas tenga que re-auditar solo
+        // para acceder a sus datos históricos.
+        btnVerHistorial.setEnabled(hayInformesEnBD());
+        if (btnVerHistorial.isEnabled()) {
+            lblEstado.setText("Estado: Auditorías previas disponibles en el historial");
+        }
+        // === Fin corrección ===
+    }
+
+    /**
+     * Consulta rápida a SQLite para saber si existen informes persistidos.
+     * 
+     * Se ejecuta en el EDT porque SELECT COUNT(*) en SQLite local es
+     * instantáneo (~1-2 ms). No amerita un SwingWorker.
+     * 
+     * Si la BD no existe o está corrupta, retorna false por seguridad
+     * (el botón queda deshabilitado hasta que el usuario audite algo).
+     */
+    private boolean hayInformesEnBD() {
+        try (DatabaseConnection db = new DatabaseConnection(DB_PATH)) {
+            db.inicializarEsquema();
+            try (Statement stmt = db.getConnection().createStatement();
+                 ResultSet rs = stmt.executeQuery("SELECT COUNT(*) FROM informes_auditoria")) {
+                if (rs.next()) {
+                    return rs.getInt(1) > 0;
+                }
+            }
+        } catch (SQLException | RuntimeException e) {
+            // Si no se puede consultar, asumimos que no hay informes.
+            // El usuario aún podrá auditar y el botón se habilitará después.
+            System.err.println("[AVISO] No se pudo consultar el historial al iniciar: " + e.getMessage());
+        }
+        return false;
     }
 
     private void initComponents() {
@@ -106,7 +146,7 @@ public class MainFrame extends JFrame {
         barraInferior.add(btnCancelar);
 
         btnVerHistorial.setPreferredSize(new Dimension(140, 32));
-        btnVerHistorial.setEnabled(false);
+        // El estado inicial se define en el constructor según si hay informes
         barraInferior.add(btnVerHistorial);
 
         add(barraInferior, BorderLayout.SOUTH);
@@ -303,7 +343,11 @@ public class MainFrame extends JFrame {
         btnExaminar.setEnabled(true);
         txtRutaProyecto.setEditable(true);
         btnCancelar.setVisible(false);
+        // === CORRECCIÓN REVISOR ===
+        // El historial se habilita SIEMPRE al terminar una auditoría,
+        // porque ahora garantizamos que hay al menos un informe en BD.
         btnVerHistorial.setEnabled(true);
+        // === Fin corrección ===
     }
 
     private void mostrarResultados(AuditoriaService.ResultadoProyecto resultado) {

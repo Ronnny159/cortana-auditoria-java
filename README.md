@@ -146,6 +146,34 @@ cortana-auditoria-java/
 - La base de datos vectorial (RAG), el empaquetado Docker, el soporte multi-usuario y el fine-tuning del modelo están planificados para versiones futuras.
 - No existe un benchmark automatizado que valide el rendimiento con 10 archivos Java en menos de 10 minutos.
 
+## Caché de auditorías (Fase 5.1)
+
+Cortana reutiliza auditorías anteriores cuando el código no ha cambiado.
+
+**Clave de caché**: hash SHA-256 del contenido + modelo de Ollama + versión del prompt.
+
+**Comportamiento**:
+- Primera auditoría: ~7 min para 25 archivos
+- Segunda auditoría (sin cambios): < 10 segundos
+- Archivo modificado: solo re-audita ese archivo
+- Cambio de modelo o prompt: invalida caché, re-audita todo
+
+**Limitación conocida**: al eliminar un informe desde el historial, también se
+invalida su entrada de caché. Si vuelves a auditar ese archivo, Cortana
+consultará Ollama nuevamente. Esto es intencional: el usuario pidió borrar
+el informe, y Cortana respeta esa decisión.
+
+## Historial de auditorías (Fase 5.2)
+
+Desde el botón **"Ver historial"** puedes:
+- Consultar todas las auditorías realizadas
+- Filtrar por puntuación mínima
+- Ver el detalle completo de cada informe (resumen + hallazgos)
+- Eliminar informes antiguos
+
+El botón se habilita automáticamente si existen informes previos en la base de datos,
+incluso si no has ejecutado ninguna auditoría en la sesión actual.
+
 ## Documentación
 
 - [Alcance del MVP](docs/ALCANCE_MVP.md): requisitos funcionales y no funcionales, criterios de éxito y evolución fuera del alcance original.

@@ -64,10 +64,9 @@ public class HistorialFrame extends JFrame {
     private void initComponents() {
         setLayout(new BorderLayout(8, 8));
 
-        // Panel superior: filtros
         JPanel panelFiltros = new JPanel(new FlowLayout(FlowLayout.LEFT, 16, 8));
         panelFiltros.setBorder(BorderFactory.createTitledBorder("Filtros"));
-        
+
         sliderPuntuacion.setMajorTickSpacing(25);
         sliderPuntuacion.setMinorTickSpacing(5);
         sliderPuntuacion.setPaintTicks(true);
@@ -83,7 +82,6 @@ public class HistorialFrame extends JFrame {
 
         add(panelFiltros, BorderLayout.NORTH);
 
-        // Centro: tabla + detalles
         JScrollPane scrollTabla = new JScrollPane(tablaInformes);
         scrollTabla.setBorder(BorderFactory.createTitledBorder("Informes"));
 
@@ -184,9 +182,28 @@ public class HistorialFrame extends JFrame {
         }
 
         InformeDetalle info = informesCacheados.get(fila);
+
+        // === CORRECCIÓN REVISOR (Punto 2) ===
+        // DOCUMENTACIÓN DE COMPORTAMIENTO:
+        // Al eliminar un informe desde el historial, se elimina también su entrada
+        // de caché (porque la caché vive en la misma tabla informes_auditoria).
+        // 
+        // Consecuencia: si el usuario vuelve a auditar el mismo archivo con el
+        // mismo modelo y prompt, Cortana NO encontrará el informe cacheado y
+        // volverá a consultar Ollama.
+        // 
+        // Esto es intencional: el usuario pidió borrar el informe, así que
+        // Cortana respeta esa decisión y no lo "recuerda" en caché.
+        // 
+        // Si en el futuro se quiere separar "ocultar del historial" de "invalidar
+        // caché", habría que añadir una columna `visible` en lugar de DELETE.
+        // === Fin documentación ===
+
         int confirmacion = JOptionPane.showConfirmDialog(this,
             "¿Eliminar informe ID " + info.id() + "?\n\n" +
             "Esta acción eliminará el informe y sus " + info.hallazgos().size() + " hallazgos.\n" +
+            "⚠️ También invalidará la caché: si vuelves a auditar ese archivo,\n" +
+            "Cortana consultará Ollama nuevamente.\n\n" +
             "No se puede deshacer.",
             "Confirmar eliminación",
             JOptionPane.YES_NO_OPTION,
@@ -203,7 +220,8 @@ public class HistorialFrame extends JFrame {
 
             if (eliminado) {
                 JOptionPane.showMessageDialog(this,
-                    "Informe eliminado correctamente.",
+                    "Informe eliminado correctamente.\n" +
+                    "La caché asociada a ese hash también quedó invalidada.",
                     "Éxito", JOptionPane.INFORMATION_MESSAGE);
                 cargarInformes(sliderPuntuacion.getValue());
             } else {
