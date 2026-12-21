@@ -1,5 +1,7 @@
 package com.cortana.data;
 
+import com.cortana.data.InformeAuditoriaDAO.InformeDetalle;
+import com.cortana.data.InformeAuditoriaDAO.InformeResumen;
 import com.cortana.modelo.Hallazgo;
 import com.cortana.modelo.InformeAuditoria;
 import com.cortana.util.HashUtil;
@@ -180,14 +182,25 @@ public class InformeAuditoriaDAO {
         return informes;
     }
 
-    public void eliminarInforme(int id) throws SQLException {
-        String sql = "DELETE FROM informes_auditoria WHERE id = ?";
-        try (PreparedStatement ps = connection.prepareStatement(sql)) {
-            ps.setInt(1, id);
-            int filas = ps.executeUpdate();
-            if (filas == 0) {
-                throw new SQLException("No existe un informe con id=" + id);
-            }
+    /**
+     * Elimina un informe y sus hallazgos asociados (cascade manual).
+     * 
+     * @param informeId ID del informe a eliminar
+     * @return true si se eliminó, false si no existía
+     */
+    public boolean eliminarInforme(int informeId) throws SQLException {
+        // Primero eliminar hallazgos (clave foránea)
+        String sqlHallazgos = "DELETE FROM hallazgos WHERE informe_id = ?";
+        try (PreparedStatement ps = connection.prepareStatement(sqlHallazgos)) {
+            ps.setInt(1, informeId);
+            ps.executeUpdate();
+        }
+
+        // Luego eliminar el informe
+        String sqlInforme = "DELETE FROM informes_auditoria WHERE id = ?";
+        try (PreparedStatement ps = connection.prepareStatement(sqlInforme)) {
+            ps.setInt(1, informeId);
+            return ps.executeUpdate() > 0;
         }
     }
 
@@ -256,4 +269,46 @@ public class InformeAuditoriaDAO {
         }
         return null;
     }
+
+    /**
+     * Lista todos los informes de auditoría ordenados por fecha descendente.
+     * 
+     * @param puntuacionMinima filtro opcional (0 = sin filtro)
+     * @return lista de informes completos con sus hallazgos
+     */
+    public List<InformeDetalle> listarInformes(int puntuacionMinima) throws SQLException {
+        String sql = """
+            SELECT id, hash_codigo, puntuacion, resumen, modelo, version_prompt, fecha_creacion
+            FROM informes_auditoria
+            WHERE puntuacion >= ?
+            ORDER BY fecha_creacion DESC
+            """;
+
+        List<InformeDetalle> informes = new ArrayList<>();
+
+        try (PreparedStatement ps = connection.prepareStatement(sql)) {
+            ps.setInt(1, puntuacionMinima);
+
+            try (ResultSet rs = ps.executeQuery()) {
+                while (rs.next()) {
+                    int informeId = rs.getInt("id");
+                    List<Hallazgo> hallazgos = hallazgoDAO.buscarPorInformeId(informeId);
+
+                    informes.add(new InformeDetalle(
+                        informeId,
+                        rs.getString("hash_codigo"),
+                        rs.getInt("puntuacion"),
+                        rs.getString("resumen"),
+                        rs.getString("modelo"),
+                        rs.getString("version_prompt"),
+                        rs.getString("fecha_creacion"),
+                        hallazgos
+                    ));
+                }
+            }
+        }
+
+        return informes;
+    }
+
 }

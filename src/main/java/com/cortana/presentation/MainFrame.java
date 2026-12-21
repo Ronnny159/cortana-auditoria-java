@@ -46,6 +46,7 @@ public class MainFrame extends JFrame {
 
     private final JTextArea txtDetalles = new JTextArea(5, 40);
     private final JButton btnIniciarAuditoria = new JButton("Iniciar auditoría");
+    private final JButton btnVerHistorial = new JButton("Ver historial");
     private final JButton btnCancelar = new JButton("Cancelar");
     private final JLabel lblEstado = new JLabel("Estado: Esperando proyecto...");
 
@@ -100,6 +101,10 @@ public class MainFrame extends JFrame {
         btnIniciarAuditoria.setEnabled(false);
         barraInferior.add(btnIniciarAuditoria);
 
+        btnVerHistorial.setPreferredSize(new Dimension(140, 32));
+        btnVerHistorial.setEnabled(false); // Solo habilitado si hay auditorías
+        barraInferior.add(btnVerHistorial);
+
         btnCancelar.setPreferredSize(new Dimension(120, 32));
         btnCancelar.setVisible(false);
         barraInferior.add(btnCancelar);
@@ -122,6 +127,7 @@ public class MainFrame extends JFrame {
 
         btnIniciarAuditoria.addActionListener(e -> iniciarAuditoria());
         btnCancelar.addActionListener(e -> cancelarAuditoria());
+        btnVerHistorial.addActionListener(e -> HistorialFrame.mostrar(DB_PATH));
     }
 
     private void seleccionarDirectorio() {
@@ -320,6 +326,7 @@ public class MainFrame extends JFrame {
 
         if (resultado.tieneErrores()) {
             mostrarErroresClasificados(resultado.errores());
+            btnVerHistorial.setEnabled(true);
         }
     }
 
