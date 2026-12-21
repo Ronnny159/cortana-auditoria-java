@@ -771,4 +771,80 @@ public class AuditoriaServiceTest {
             borrarRecursivamente(tempDir);
         }
     }
+    
+    // ============================================================
+    // TESTS DE CACHÉ (Bloque 5.1)
+    // ============================================================
+
+    @Test
+    public void testCacheHitReutilizaInforme() throws Exception {
+        Path tempDb = Files.createTempFile("cortana-test-", ".db");
+        Path tempDir = Files.createTempDirectory("cortana-test-");
+        Path archivoJava = tempDir.resolve("Test.java");
+        Files.writeString(archivoJava, "public class Test {}", StandardCharsets.UTF_8);
+
+        try {
+            OllamaClientStub stub = new OllamaClientStub(new InformeAuditoria(100, "OK", List.of()));
+            AuditoriaService service = new AuditoriaService(stub, tempDb.toString(), "test-model", "test-v1");
+
+            // Primera auditoría: cache miss
+            AuditoriaService.ResultadoArchivo r1 = service.auditarArchivo(archivoJava);
+            r1 = service.guardarInforme(r1);
+            assertEquals("Debe llamar a Ollama la primera vez", 1, stub.getVecesLlamado());
+
+            // Segunda auditoría: cache hit
+            AuditoriaService.ResultadoArchivo r2 = service.auditarArchivo(archivoJava);
+            assertEquals("No debe llamar a Ollama en cache hit", 1, stub.getVecesLlamado());
+            assertEquals("Debe reutilizar el mismo informe", r1.informeId(), r2.informeId());
+        } finally {
+            Files.deleteIfExists(tempDb);
+            borrarRecursivamente(tempDir);
+        }
+    }
+
+    @Test
+    public void testCacheMissLlamaAOllama() throws Exception {
+        Path tempDb = Files.createTempFile("cortana-test-", ".db");
+        Path tempDir = Files.createTempDirectory("cortana-test-");
+        Path archivoJava = tempDir.resolve("Nuevo.java");
+        Files.writeString(archivoJava, "public class Nuevo {}", StandardCharsets.UTF_8);
+
+        try {
+            OllamaClientStub stub = new OllamaClientStub(new InformeAuditoria(100, "OK", List.of()));
+            AuditoriaService service = new AuditoriaService(stub, tempDb.toString(), "test-model", "test-v1");
+
+            service.auditarArchivo(archivoJava);
+            assertEquals("Debe llamar a Ollama para archivo nuevo", 1, stub.getVecesLlamado());
+        } finally {
+            Files.deleteIfExists(tempDb);
+            borrarRecursivamente(tempDir);
+        }
+    }
+
+    @Test
+    public void testCacheInvalidadoPorModelo() throws Exception {
+        Path tempDb = Files.createTempFile("cortana-test-", ".db");
+        Path tempDir = Files.createTempDirectory("cortana-test-");
+        Path archivoJava = tempDir.resolve("Test.java");
+        Files.writeString(archivoJava, "public class Test {}", StandardCharsets.UTF_8);
+
+        try {
+            OllamaClientStub stub = new OllamaClientStub(new InformeAuditoria(100, "OK", List.of()));
+
+            // Primera auditoría con modelo "v1"
+            AuditoriaService service1 = new AuditoriaService(stub, tempDb.toString(), "modelo-v1", "test-v1");
+            AuditoriaService.ResultadoArchivo r1 = service1.auditarArchivo(archivoJava);
+            r1 = service1.guardarInforme(r1);
+            assertEquals("Primera auditoría debe llamar a Ollama", 1, stub.getVecesLlamado());
+
+            // Segunda auditoría con modelo "v2" (cambio de modelo)
+            AuditoriaService service2 = new AuditoriaService(stub, tempDb.toString(), "modelo-v2", "test-v1");
+            AuditoriaService.ResultadoArchivo r2 = service2.auditarArchivo(archivoJava);
+            assertEquals("Debe re-auditar si cambia el modelo", 2, stub.getVecesLlamado());
+            assertNull("No debe tener informeId hasta guardar", r2.informeId());
+        } finally {
+            Files.deleteIfExists(tempDb);
+            borrarRecursivamente(tempDir);
+        }
+    }
 }

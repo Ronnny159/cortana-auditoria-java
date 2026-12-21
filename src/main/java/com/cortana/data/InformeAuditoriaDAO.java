@@ -214,4 +214,46 @@ public class InformeAuditoriaDAO {
         String versionPrompt,
         String fechaCreacion
     ) {}
+
+    /**
+     * Busca un informe completo (con hallazgos) por hash, modelo y versión de prompt.
+     * 
+     * @param hashCodigo hash SHA-256 del archivo
+     * @param modelo nombre del modelo usado
+     * @param versionPrompt versión del prompt usado
+     * @return InformeDetalle si existe, null si no hay caché
+     */
+    public InformeDetalle buscarPorHashYModelo(String hashCodigo, String modelo, String versionPrompt) throws SQLException {
+        String sql = """
+            SELECT id, hash_codigo, puntuacion, resumen, modelo, version_prompt, fecha_creacion
+            FROM informes_auditoria 
+            WHERE hash_codigo = ? AND modelo = ? AND version_prompt = ?
+            LIMIT 1
+            """;
+
+        try (PreparedStatement ps = connection.prepareStatement(sql)) {
+            ps.setString(1, hashCodigo);
+            ps.setString(2, modelo);
+            ps.setString(3, versionPrompt);
+            
+            try (ResultSet rs = ps.executeQuery()) {
+                if (rs.next()) {
+                    int informeId = rs.getInt("id");
+                    List<Hallazgo> hallazgos = hallazgoDAO.buscarPorInformeId(informeId);
+                    
+                    return new InformeDetalle(
+                        informeId,
+                        rs.getString("hash_codigo"),
+                        rs.getInt("puntuacion"),
+                        rs.getString("resumen"),
+                        rs.getString("modelo"),
+                        rs.getString("version_prompt"),
+                        rs.getString("fecha_creacion"),
+                        hallazgos
+                    );
+                }
+            }
+        }
+        return null;
+    }
 }

@@ -216,6 +216,31 @@ public class AuditoriaService {
 
         String hash = HashUtil.sha256(contenido);
 
+        // === BLOQUE 5.1: Consulta de caché ===
+        
+        try (DatabaseConnection db = new DatabaseConnection(dbPath)) {
+            db.inicializarEsquema();
+            InformeAuditoriaDAO dao = new InformeAuditoriaDAO(db.getConnection());
+            
+            InformeAuditoriaDAO.InformeDetalle cache = dao.buscarPorHashYModelo(hash, modeloUsado, versionPrompt);
+            
+            if (cache != null) {
+                // Cache hit: reconstruir informe desde datos de BD
+                InformeAuditoria informeReconstruido = new InformeAuditoria(
+                    cache.puntuacion(),
+                    cache.resumen(),
+                    cache.hallazgos()
+                );
+                return new ResultadoArchivo(archivoJava, hash, cache.id(), informeReconstruido);
+            }
+        } catch (java.sql.SQLException e) {
+            // Error de SQLite: no confundir con error de Ollama
+            throw new AuditoriaException("Error al consultar caché: " + e.getMessage(),
+                    AuditoriaException.Tipo.PERSISTENCIA, e);
+        }
+        // === Fin bloque 5.1 ===
+
+        // Cache miss: auditar con Ollama
         InformeAuditoria informe;
         try {
             informe = ollamaClient.auditarCodigo(contenido);
