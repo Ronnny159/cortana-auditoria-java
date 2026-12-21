@@ -83,16 +83,13 @@ public class AuditoriaService {
             AuditoriaException.Tipo tipo
     ) {}
 
-    /**
-     * Excepción tipada: el tipo permite clasificar errores SIN analizar el texto del mensaje.
-     */
     public static class AuditoriaException extends Exception {
         public enum Tipo {
-            COMUNICACION,    // No se pudo hablar con Ollama (timeout, conexión rechazada)
-            VALIDACION,      // Ollama respondió pero su JSON no cumple el contrato
-            IO,              // Error de lectura/escritura de archivos
-            INTERRUPCION,    // El hilo fue cancelado
-            PERSISTENCIA,    // Error al guardar en SQLite
+            COMUNICACION,
+            VALIDACION,
+            IO,
+            INTERRUPCION,
+            PERSISTENCIA,
             OTRO
         }
 
@@ -113,9 +110,6 @@ public class AuditoriaService {
         }
     }
 
-    /**
-     * Callback para reportar progreso durante la auditoría de un proyecto.
-     */
     @FunctionalInterface
     public interface ProgresoAuditoria {
         void onArchivo(int actual, int total, String nombreArchivo);
@@ -217,24 +211,22 @@ public class AuditoriaService {
         String hash = HashUtil.sha256(contenido);
 
         // === BLOQUE 5.1: Consulta de caché ===
-        
         try (DatabaseConnection db = new DatabaseConnection(dbPath)) {
             db.inicializarEsquema();
             InformeAuditoriaDAO dao = new InformeAuditoriaDAO(db.getConnection());
-            
+
             InformeAuditoriaDAO.InformeDetalle cache = dao.buscarPorHashYModelo(hash, modeloUsado, versionPrompt);
-            
+
             if (cache != null) {
                 // Cache hit: reconstruir informe desde datos de BD
                 InformeAuditoria informeReconstruido = new InformeAuditoria(
-                    cache.puntuacion(),
-                    cache.resumen(),
-                    cache.hallazgos()
+                        cache.puntuacion(),
+                        cache.resumen(),
+                        cache.hallazgos()
                 );
                 return new ResultadoArchivo(archivoJava, hash, cache.id(), informeReconstruido);
             }
         } catch (java.sql.SQLException e) {
-            // Error de SQLite: no confundir con error de Ollama
             throw new AuditoriaException("Error al consultar caché: " + e.getMessage(),
                     AuditoriaException.Tipo.PERSISTENCIA, e);
         }
@@ -270,6 +262,13 @@ public class AuditoriaService {
             throw new AuditoriaException("El hash del resultado no es válido", AuditoriaException.Tipo.PERSISTENCIA);
         }
 
+        // === GUARDA DEFENSIVA (Bloque 5.1) ===
+        // Si el resultado ya tiene un informeId (vino de caché), no duplicar.
+        if (resultado.informeId() != null) {
+            return resultado;
+        }
+        // === Fin guarda defensiva ===
+
         try (DatabaseConnection db = new DatabaseConnection(dbPath)) {
             db.inicializarEsquema();
 
@@ -294,16 +293,10 @@ public class AuditoriaService {
         }
     }
 
-    /**
-     * Versión sin callback (retrocompatible).
-     */
     public ResultadoProyecto auditarProyecto(Path directorioProyecto) throws AuditoriaException {
         return auditarProyecto(directorioProyecto, null);
     }
 
-    /**
-     * Versión con callback de progreso. El callback se invoca ANTES de procesar cada archivo.
-     */
     public ResultadoProyecto auditarProyecto(Path directorioProyecto, ProgresoAuditoria progreso)
             throws AuditoriaException {
         List<Path> archivos = descubrirArchivosJava(directorioProyecto);
@@ -323,19 +316,23 @@ public class AuditoriaService {
                         AuditoriaException.Tipo.INTERRUPCION);
             }
 
-            // Reportar progreso ANTES de procesar
             if (progreso != null) {
                 progreso.onArchivo(actual, total, archivo.getFileName().toString());
             }
 
             try {
                 ResultadoArchivo resultado = auditarArchivo(archivo);
-                resultado = guardarInforme(resultado);
+
+                // === BLOQUE 5.1: solo guardar si no vino de caché ===
+                if (resultado.informeId() == null) {
+                    resultado = guardarInforme(resultado);
+                }
+                // === Fin bloque 5.1 ===
+
                 resultados.add(resultado);
                 erroresConexionConsecutivos = 0;
 
             } catch (AuditoriaException e) {
-                // Si es interrupción, propagar inmediatamente (no continuar)
                 if (e.getTipo() == AuditoriaException.Tipo.INTERRUPCION
                         || Thread.currentThread().isInterrupted()) {
                     Thread.currentThread().interrupt();
@@ -344,7 +341,6 @@ public class AuditoriaService {
                             AuditoriaException.Tipo.INTERRUPCION, e);
                 }
 
-                // Clasificar por tipo de excepción, NO por texto
                 if (e.getTipo() == AuditoriaException.Tipo.COMUNICACION) {
                     erroresConexionConsecutivos++;
                     if (erroresConexionConsecutivos >= 2) {
