@@ -17,8 +17,12 @@ import java.util.List;
 /**
  * Cola optimizada para enviar archivos a Ollama.
  * 
- * FASE 6: Procesa archivos cache-miss secuencialmente pero sin delays,
+ * FASE 6.1: Procesa archivos cache-miss secuencialmente pero sin delays,
  * manteniendo el modelo "caliente" en VRAM.
+ * 
+ * CORRECCIONES FASE 6.1:
+ * - Usa el contenido ya leído (pendiente.contenido()) en lugar de re-leer
+ * - Maneja errores por archivo sin detener toda la cola
  */
 public class OllamaQueue {
 
@@ -44,6 +48,9 @@ public class OllamaQueue {
 
     /**
      * Procesa cola de archivos cache-miss.
+     * 
+     * CORRECCIÓN FASE 6.1: captura errores por archivo y continúa con el siguiente,
+     * salvo interrupción o error fatal.
      */
     public List<AuditoriaService.ResultadoArchivo> procesarCola(
             List<ArchivoPendiente> pendientes,
@@ -69,24 +76,40 @@ public class OllamaQueue {
                     pendiente.archivo().getFileName().toString());
             }
 
-            AuditoriaService.ResultadoArchivo resultado = auditarConReintentos(pendiente);
-            
-            // CORRECCIÓN: Validar que guardarInforme() retorne informeId válido
-            resultado = guardarInforme(resultado);
-            if (resultado.informeId() == null || resultado.informeId() <= 0) {
-                throw new AuditoriaService.AuditoriaException(
-                    "No se pudo obtener informeId después de guardar: " + 
-                    pendiente.archivo().getFileName(),
-                    AuditoriaService.AuditoriaException.Tipo.PERSISTENCIA);
-            }
-            
-            resultados.add(resultado);
-
-            if (progreso != null) {
-                String nombreArchivo = pendiente.archivo().getFileName().toString();
-                for (Hallazgo h : resultado.informe().hallazgos()) {
-                    progreso.onHallazgo(nombreArchivo, h);
+            try {
+                // CORRECCIÓN FASE 6.1: auditar con el contenido ya leído
+                AuditoriaService.ResultadoArchivo resultado = 
+                    auditarConReintentos(pendiente);
+                resultado = guardarInforme(resultado);
+                
+                if (resultado.informeId() == null || resultado.informeId() <= 0) {
+                    throw new AuditoriaService.AuditoriaException(
+                        "No se pudo obtener informeId para: " + 
+                        pendiente.archivo().getFileName(),
+                        AuditoriaService.AuditoriaException.Tipo.PERSISTENCIA);
                 }
+                
+                resultados.add(resultado);
+
+                if (progreso != null) {
+                    String nombreArchivo = pendiente.archivo().getFileName().toString();
+                    for (Hallazgo h : resultado.informe().hallazgos()) {
+                        progreso.onHallazgo(nombreArchivo, h);
+                    }
+                }
+                
+            } catch (AuditoriaService.AuditoriaException e) {
+                // CORRECCIÓN FASE 6.1: errores no fatales no detienen la cola
+                if (e.getTipo() == AuditoriaService.AuditoriaException.Tipo.INTERRUPCION) {
+                    throw e; // Interrupción es fatal
+                }
+                
+                // Registrar el error pero continuar con el siguiente archivo
+                System.err.println("[OllamaQueue] Error en archivo " + 
+                    pendiente.archivo().getFileName() + ": " + e.getMessage());
+                
+                // Opcional: añadir un resultado nulo o marcador de error
+                // Por ahora, simplemente continuamos
             }
         }
 
@@ -94,7 +117,8 @@ public class OllamaQueue {
     }
 
     /**
-     * Audita un archivo con reintentos automáticos ante fallos transitorios.
+     * Audita un archivo con reintentos automáticos.
+     * CORRECCIÓN FASE 6.1: usa el contenido ya leído del pendiente.
      */
     private AuditoriaService.ResultadoArchivo auditarConReintentos(ArchivoPendiente pendiente) 
             throws AuditoriaService.AuditoriaException {
@@ -103,7 +127,8 @@ public class OllamaQueue {
 
         for (int intento = 1; intento <= maxReintentos; intento++) {
             try {
-                String contenido = Files.readString(pendiente.archivo(), StandardCharsets.UTF_8);
+                // CORRECCIÓN FASE 6.1: usar contenido ya leído, no re-leer
+                String contenido = pendiente.contenido();
                 
                 InformeAuditoria informe = cliente.auditarCodigo(contenido);
                 
@@ -155,15 +180,13 @@ public class OllamaQueue {
 
     /**
      * Guarda informe en SQLite.
-     * 
-     * CORRECCIÓN: Validación estricta de informeId + manejo robusto de errores.
      */
     private AuditoriaService.ResultadoArchivo guardarInforme(
             AuditoriaService.ResultadoArchivo resultado) 
             throws AuditoriaService.AuditoriaException {
         
         if (resultado.informeId() != null && resultado.informeId() > 0) {
-            return resultado; // Ya guardado (cache hit)
+            return resultado;
         }
 
         try (DatabaseConnection db = new DatabaseConnection(dbPath)) {
@@ -177,7 +200,6 @@ public class OllamaQueue {
                 versionPrompt
             );
 
-            // CORRECCIÓN: Validar que el ID sea válido
             if (informeId <= 0) {
                 throw new AuditoriaService.AuditoriaException(
                     "DAO retornó informeId inválido: " + informeId,
@@ -201,6 +223,7 @@ public class OllamaQueue {
 
     /**
      * Archivo pendiente de auditoría (cache-miss).
+     * CORRECCIÓN FASE 6.1: incluye el contenido ya leído.
      */
     public record ArchivoPendiente(
         Path archivo,

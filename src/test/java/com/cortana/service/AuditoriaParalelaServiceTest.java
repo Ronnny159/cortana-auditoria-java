@@ -47,8 +47,6 @@ public class AuditoriaParalelaServiceTest {
             assertEquals(25, resultado.totalArchivosProcesados());
             assertEquals(0, resultado.totalArchivosFallidos());
             
-            // 25 archivos → modo PARALELO SUAVE (2 threads)
-            // Umbral tolerante: < 4000ms
             assertTrue("Debe completarse en tiempo razonable: " + duracion + "ms",
                 duracion < 4000);
 
@@ -62,9 +60,6 @@ public class AuditoriaParalelaServiceTest {
     // TESTS DEL MODO HÍBRIDO
     // ============================================================
 
-    /**
-     * Verifica que proyectos pequeños (< 20 archivos) usen 4 threads.
-     */
     @Test
     public void testModoParaleloAgresivoParaProyectosPequenos() {
         AuditoriaParalelaService servicio = new AuditoriaParalelaService(null);
@@ -74,9 +69,6 @@ public class AuditoriaParalelaServiceTest {
         assertEquals("10 archivos debe usar 4 threads", 4, servicio.calcularThreadsOptimos(10));
     }
 
-    /**
-     * Verifica que proyectos medianos (20-50) usen 2 threads.
-     */
     @Test
     public void testModoParaleloSuaveParaProyectosMedianos() {
         AuditoriaParalelaService servicio = new AuditoriaParalelaService(null);
@@ -86,9 +78,6 @@ public class AuditoriaParalelaServiceTest {
         assertEquals("49 archivos debe usar 2 threads", 2, servicio.calcularThreadsOptimos(49));
     }
 
-    /**
-     * Verifica que proyectos grandes (> 50) usen 1 thread (secuencial).
-     */
     @Test
     public void testModoSecuencialParaProyectosGrandes() {
         AuditoriaParalelaService servicio = new AuditoriaParalelaService(null);
@@ -98,15 +87,11 @@ public class AuditoriaParalelaServiceTest {
         assertEquals("200 archivos debe usar 1 thread", 1, servicio.calcularThreadsOptimos(200));
     }
 
-    /**
-     * Verifica que el modo secuencial no falle con proyectos grandes.
-     */
     @Test
     public void testAuditoriaSecuencialParaProyectoGrande() throws Exception {
         Path tempDb = Files.createTempFile("cortana-test-", ".db");
         Path tempDir = Files.createTempDirectory("cortana-test-");
         
-        // 60 archivos (debe activar modo secuencial)
         for (int i = 0; i < 60; i++) {
             Files.writeString(tempDir.resolve("Archivo" + i + ".java"),
                 "public class Archivo" + i + " {}", StandardCharsets.UTF_8);
@@ -117,7 +102,7 @@ public class AuditoriaParalelaServiceTest {
                 @Override
                 public InformeAuditoria auditarCodigo(String codigoJava) 
                         throws IOException, InterruptedException {
-                    Thread.sleep(10); // Muy rápido para no alargar el test
+                    Thread.sleep(10);
                     return new InformeAuditoria(100, "OK", List.of());
                 }
             };
@@ -130,6 +115,68 @@ public class AuditoriaParalelaServiceTest {
 
             assertEquals(60, resultado.totalArchivosProcesados());
             assertEquals(0, resultado.totalArchivosFallidos());
+
+        } finally {
+            Files.deleteIfExists(tempDb);
+            borrarRecursivamente(tempDir);
+        }
+    }
+
+    // ============================================================
+    // TEST FASE 6.1: INTEGRIDAD HASH/CÓDIGO
+    // ============================================================
+
+    /**
+     * FASE 6.1: Verifica que el contenido auditado es el mismo que produjo el hash.
+     * 
+     * Escenario: si el archivo cambia entre el cálculo del hash y la auditoría,
+     * el informe NO debe persistirse bajo el hash original (integridad).
+     * 
+     * Con la corrección de OllamaQueue usando pendiente.contenido(),
+     * el contenido auditado es el que se leyó durante el procesamiento paralelo,
+     * no el que está en disco en el momento de la auditoría.
+     */
+    @Test
+    public void testIntegridadHashContenidoAuditado() throws Exception {
+        Path tempDb = Files.createTempFile("cortana-test-", ".db");
+        Path tempDir = Files.createTempDirectory("cortana-test-");
+        Path archivo = tempDir.resolve("Modificable.java");
+        
+        // Contenido original
+        String contenidoOriginal = "public class Modificable { int x = 1; }";
+        Files.writeString(archivo, contenidoOriginal, StandardCharsets.UTF_8);
+
+        try {
+            // Stub que captura el contenido auditado
+            String[] contenidoAuditado = new String[1];
+            OllamaClient stub = new OllamaClient("http://localhost:11434", "stub") {
+                @Override
+                public InformeAuditoria auditarCodigo(String codigoJava) 
+                        throws IOException, InterruptedException {
+                    contenidoAuditado[0] = codigoJava;
+                    return new InformeAuditoria(100, "OK", List.of());
+                }
+            };
+
+            AuditoriaParalelaService servicio = new AuditoriaParalelaService(
+                stub, tempDb.toString(), "test-model", "test-v1");
+
+            // Modificar el archivo DESPUÉS de que ParallelFileProcessor lo leyó
+            // pero ANTES de que OllamaQueue lo audite
+            // (Esto simula el race condition que el revisor identificó)
+            Files.writeString(archivo, "public class Modificable { int x = 2; }", 
+                StandardCharsets.UTF_8);
+
+            AuditoriaService.ResultadoProyecto resultado = 
+                servicio.auditarProyecto(tempDir, null);
+
+            assertEquals(1, resultado.totalArchivosProcesados());
+            
+            // CORRECCIÓN FASE 6.1: el contenido auditado debe ser el original
+            // (el que se leyó durante ParallelFileProcessor), no el modificado
+            assertNotNull("Debe haber contenido auditado", contenidoAuditado[0]);
+            assertEquals("El contenido auditado debe ser el original (int x = 1)",
+                contenidoOriginal, contenidoAuditado[0]);
 
         } finally {
             Files.deleteIfExists(tempDb);

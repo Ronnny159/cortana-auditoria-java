@@ -12,12 +12,11 @@ import java.util.List;
 /**
  * Servicio de auditoría con procesamiento HÍBRIDO ADAPTATIVO.
  * 
- * FASE 6: Elige automáticamente el modo óptimo según el tamaño del proyecto:
- * - < 20 archivos  → Paralelo agresivo (4 threads)
- * - 20-50 archivos → Paralelo suave (2 threads)
- * - > 50 archivos  → Secuencial (1 thread, evita contención de I/O)
+ * FASE 6.1: Elige automáticamente el modo óptimo según el tamaño del proyecto.
  * 
- * Mantiene OllamaQueue siempre (esa sí ayuda en todos los casos).
+ * CORRECCIONES FASE 6.1:
+ * - No hace doble consulta SQLite para cache-hit (usa informeId del ResultadoParalelo)
+ * - Maneja ProcesamientoParaleloException correctamente
  */
 public class AuditoriaParalelaService {
 
@@ -26,7 +25,6 @@ public class AuditoriaParalelaService {
     private final String modeloUsado;
     private final String versionPrompt;
 
-    // Umbrales basados en pruebas reales (SabanaLe 19 arch, PetClinic 50 arch)
     private static final int UMBRAL_PARALELO_AGRESIVO = 20;
     private static final int UMBRAL_PARALELO_SUAVE = 50;
     private static final int THREADS_PARALELO_AGRESIVO = 4;
@@ -46,16 +44,6 @@ public class AuditoriaParalelaService {
              "qwen2.5-coder:7b-instruct-q4_K_M", "fase4-v1");
     }
 
-    /**
-     * Calcula el número óptimo de threads según el tamaño del proyecto.
-     * 
-     * Basado en métricas reales:
-     * - 19 archivos: 4 threads → 3:42 (42% más rápido que secuencial)
-     * - 50 archivos: 4 threads → 13:44 (28% MÁS LENTO que secuencial)
-     * 
-     * @param numArchivos cantidad de archivos .java a auditar
-     * @return número de threads óptimo
-     */
     public int calcularThreadsOptimos(int numArchivos) {
         if (numArchivos < UMBRAL_PARALELO_AGRESIVO) {
             return THREADS_PARALELO_AGRESIVO;
@@ -69,10 +57,7 @@ public class AuditoriaParalelaService {
     /**
      * Auditoría completa con modo híbrido adaptativo.
      * 
-     * @param directorioProyecto directorio del proyecto Java
-     * @param progreso callback para reportar progreso (opcional)
-     * @return resultado de la auditoría
-     * @throws AuditoriaException si hay error fatal
+     * CORRECCIÓN FASE 6.1: usa informeId del ResultadoParalelo (no doble consulta).
      */
     public AuditoriaService.ResultadoProyecto auditarProyecto(
             Path directorioProyecto, 
@@ -87,7 +72,6 @@ public class AuditoriaParalelaService {
         // 2. FASE HÍBRIDA: elegir número de threads según tamaño
         int numThreads = calcularThreadsOptimos(archivos.size());
         
-        // Notificar al usuario el modo elegido
         if (progreso != null) {
             String modo = numThreads == THREADS_PARALELO_AGRESIVO ? "PARALELO (4 threads)" :
                           numThreads == THREADS_PARALELO_SUAVE ? "PARALELO SUAVE (2 threads)" :
@@ -109,6 +93,12 @@ public class AuditoriaParalelaService {
                 "Procesamiento interrumpido",
                 AuditoriaService.AuditoriaException.Tipo.INTERRUPCION,
                 e);
+        } catch (ParallelFileProcessor.ProcesamientoParaleloException e) {
+            // CORRECCIÓN FASE 6.1: no confundir con interrupción
+            throw new AuditoriaService.AuditoriaException(
+                "Error en procesamiento paralelo: " + e.getMessage(),
+                AuditoriaService.AuditoriaException.Tipo.OTRO,
+                e);
         }
 
         // 4. Separar cache-hit de cache-miss
@@ -121,9 +111,9 @@ public class AuditoriaParalelaService {
                 errores.add(new AuditoriaService.ErrorArchivo(
                     r.archivo(), r.error(), AuditoriaService.AuditoriaException.Tipo.IO));
             } else if (r.cacheHit()) {
+                // CORRECCIÓN FASE 6.1: usar informeId directamente (no doble consulta)
                 AuditoriaService.ResultadoArchivo resultado = new AuditoriaService.ResultadoArchivo(
-                    r.archivo(), r.hash(), null, r.informeCacheado());
-                resultado = buscarInformeId(resultado);
+                    r.archivo(), r.hash(), r.informeId(), r.informeCacheado());
                 cacheHits.add(resultado);
 
                 if (progreso != null) {
@@ -144,7 +134,7 @@ public class AuditoriaParalelaService {
             }
         }
 
-        // 5. FASE 2: Cola optimizada para Ollama (siempre se usa, ayuda en todos los casos)
+        // 5. FASE 2: Cola optimizada para Ollama
         List<AuditoriaService.ResultadoArchivo> resultadosOllama = new ArrayList<>();
         if (!cacheMiss.isEmpty()) {
             OllamaQueue queue = new OllamaQueue(ollamaClient, dbPath, modeloUsado, versionPrompt);
@@ -166,36 +156,6 @@ public class AuditoriaParalelaService {
 
         return new AuditoriaService.ResultadoProyecto(
             directorioProyecto, todos, errores, modeloUsado, versionPrompt);
-    }
-
-    /**
-     * Busca informeId en BD para cache-hit.
-     */
-    private AuditoriaService.ResultadoArchivo buscarInformeId(
-            AuditoriaService.ResultadoArchivo resultado) {
-        
-        try (com.cortana.data.DatabaseConnection db = 
-                new com.cortana.data.DatabaseConnection(dbPath)) {
-            db.inicializarEsquema();
-            com.cortana.data.InformeAuditoriaDAO dao = 
-                new com.cortana.data.InformeAuditoriaDAO(db.getConnection());
-            
-            com.cortana.data.InformeAuditoriaDAO.InformeDetalle detalle = 
-                dao.buscarPorHashYModelo(resultado.hashCodigo(), modeloUsado, versionPrompt);
-            
-            if (detalle != null) {
-                return new AuditoriaService.ResultadoArchivo(
-                    resultado.archivo(),
-                    resultado.hashCodigo(),
-                    detalle.id(),
-                    resultado.informe()
-                );
-            }
-        } catch (Exception e) {
-            // Si falla, retornar sin informeId (no crítico)
-        }
-        
-        return resultado;
     }
 
     public String getModeloUsado() { return modeloUsado; }
