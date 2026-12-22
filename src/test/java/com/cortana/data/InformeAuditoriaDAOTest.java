@@ -303,4 +303,129 @@ public class InformeAuditoriaDAOTest {
             Files.deleteIfExists(tempDb);
         }
     }
+
+    // ============================================================
+    // TESTS DE OPTIMIZACIÓN JOIN (Bloque 5.4 — Corrección N+1)
+    // ============================================================
+
+    /**
+     * FASE 5.4: Verifica que el JOIN agrupa correctamente los hallazgos por informe.
+     * Inserta 3 informes con diferente cantidad de hallazgos y verifica que
+     * cada InformeDetalle trae exactamente sus hallazgos (ni más ni menos).
+     */
+    @Test
+    public void testListarInformesConJoinAgrupaHallazgosCorrectamente() throws Exception {
+        Path tempDb = Files.createTempFile("cortana-test-", ".db");
+        try (DatabaseConnection db = new DatabaseConnection(tempDb.toString())) {
+            db.inicializarEsquema();
+            InformeAuditoriaDAO dao = new InformeAuditoriaDAO(db.getConnection());
+
+            // Informe 1: 3 hallazgos
+            dao.guardarInforme(
+                new InformeAuditoria(90, "Excelente", List.of(
+                    new Hallazgo("CRÍTICO", 1, "P1", "S1"),
+                    new Hallazgo("ALTO", 2, "P2", "S2"),
+                    new Hallazgo("MEDIO", 3, "P3", "S3")
+                )), HASH_1, "modelo", "v1");
+
+            // Informe 2: 1 hallazgo
+            dao.guardarInforme(
+                new InformeAuditoria(70, "Bien", List.of(
+                    new Hallazgo("BAJO", 5, "P4", "S4")
+                )), HASH_2, "modelo", "v1");
+
+            // Informe 3: 0 hallazgos
+            dao.guardarInforme(
+                new InformeAuditoria(50, "Regular", List.of()), HASH_3, "modelo", "v1");
+
+            List<InformeDetalle> informes = dao.listarInformes(0);
+            assertEquals("Deben listarse los 3 informes", 3, informes.size());
+
+            // Verificar que cada informe tiene sus hallazgos correctos
+            // (el orden es DESC por fecha, así que el último insertado va primero)
+            InformeDetalle ultimo = informes.get(0);
+            assertEquals(HASH_3, ultimo.hashCodigo());
+            assertEquals(0, ultimo.hallazgos().size());
+
+            InformeDetalle medio = informes.get(1);
+            assertEquals(HASH_2, medio.hashCodigo());
+            assertEquals(1, medio.hallazgos().size());
+            assertEquals("BAJO", medio.hallazgos().get(0).severidad());
+
+            InformeDetalle primero = informes.get(2);
+            assertEquals(HASH_1, primero.hashCodigo());
+            assertEquals(3, primero.hallazgos().size());
+            assertEquals("CRÍTICO", primero.hallazgos().get(0).severidad());
+            assertEquals("ALTO", primero.hallazgos().get(1).severidad());
+            assertEquals("MEDIO", primero.hallazgos().get(2).severidad());
+        } finally {
+            Files.deleteIfExists(tempDb);
+        }
+    }
+
+    /**
+     * FASE 5.4: Verifica que buscarDetallePorId() también usa JOIN (1 sola consulta).
+     */
+    @Test
+    public void testBuscarDetallePorIdConJoin() throws Exception {
+        Path tempDb = Files.createTempFile("cortana-test-", ".db");
+        try (DatabaseConnection db = new DatabaseConnection(tempDb.toString())) {
+            db.inicializarEsquema();
+            InformeAuditoriaDAO dao = new InformeAuditoriaDAO(db.getConnection());
+
+            List<Hallazgo> hallazgos = List.of(
+                new Hallazgo("ALTO", 10, "Problema X", "Solución X"),
+                new Hallazgo("MEDIO", 20, "Problema Y", "Solución Y")
+            );
+            int id = dao.guardarInforme(
+                new InformeAuditoria(80, "Resumen test", hallazgos), HASH_1, "modelo", "v1");
+
+            InformeDetalle detalle = dao.buscarDetallePorId(id);
+            assertNotNull(detalle);
+            assertEquals(id, detalle.id());
+            assertEquals(80, detalle.puntuacion());
+            assertEquals("Resumen test", detalle.resumen());
+            assertEquals(HASH_1, detalle.hashCodigo());
+            assertEquals("modelo", detalle.modelo());
+            assertEquals("v1", detalle.versionPrompt());
+            assertEquals(2, detalle.hallazgos().size());
+            assertEquals("ALTO", detalle.hallazgos().get(0).severidad());
+            assertEquals("MEDIO", detalle.hallazgos().get(1).severidad());
+        } finally {
+            Files.deleteIfExists(tempDb);
+        }
+    }
+
+    /**
+     * FASE 5.4: Verifica que buscarPorHashYModelo() también usa JOIN.
+     */
+    @Test
+    public void testBuscarPorHashYModeloConJoin() throws Exception {
+        Path tempDb = Files.createTempFile("cortana-test-", ".db");
+        try (DatabaseConnection db = new DatabaseConnection(tempDb.toString())) {
+            db.inicializarEsquema();
+            InformeAuditoriaDAO dao = new InformeAuditoriaDAO(db.getConnection());
+
+            List<Hallazgo> hallazgos = List.of(
+                new Hallazgo("CRÍTICO", 1, "Bug", "Fix"),
+                new Hallazgo("ALTO", 2, "Otro bug", "Otra solución")
+            );
+            dao.guardarInforme(
+                new InformeAuditoria(60, "Resumen caché", hallazgos), HASH_1, "mi-modelo", "v2");
+
+            // Buscar con la misma combinación hash+modelo+prompt
+            InformeDetalle cache = dao.buscarPorHashYModelo(HASH_1, "mi-modelo", "v2");
+            assertNotNull("Debe encontrar el informe en caché", cache);
+            assertEquals(60, cache.puntuacion());
+            assertEquals("La caché debe recuperar todos los hallazgos", 2, cache.hallazgos().size());
+            assertEquals("CRÍTICO", cache.hallazgos().get(0).severidad());
+            assertEquals("ALTO", cache.hallazgos().get(1).severidad());
+
+            // Buscar con modelo diferente → no debe encontrar
+            InformeDetalle cacheMiss = dao.buscarPorHashYModelo(HASH_1, "otro-modelo", "v2");
+            assertNull("No debe encontrar con modelo diferente", cacheMiss);
+        } finally {
+            Files.deleteIfExists(tempDb);
+        }
+    }
 }

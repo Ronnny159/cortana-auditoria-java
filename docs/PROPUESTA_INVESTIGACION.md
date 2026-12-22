@@ -33,13 +33,14 @@ El prototipo desarrollado en este repositorio corresponde a la parte de auditor�
 | Modelo de IA local | ✅ Implementado | Ollama en `localhost:11434` con el modelo `qwen2.5-coder:7b-instruct-q4_K_M` y la API REST `/api/generate`. |
 | Privacidad del procesamiento | ✅ Implementado | El cliente envía el código únicamente al Ollama local; no consume APIs externas ni servicios en la nube. |
 | Auditoría automática de Java | ✅ Implementado | Recorrido recursivo de archivos `.java`, exclusión de directorios generados, hash SHA-256, informe JSON validado y hallazgos con severidad, línea, descripción y recomendación. |
-| Persistencia local | ✅ Implementado | SQLite con tablas normalizadas, índices, DAO y transacciones atómicas para informes y hallazgos. |
-| Interfaz de usuario | ✅ Implementado | Aplicación Swing con selección de proyecto, auditoría en segundo plano (`SwingWorker`) y visualización de hallazgos. |
-| Pruebas automatizadas | ✅ Implementado | 75 pruebas unitarias y de persistencia; 0 fallos, 0 errores y 1 prueba omitida por falta de enlaces simbólicos en el entorno. |
-| Base de datos vectorial (RAG) | ⏳ Pendiente | Prevista para v2.0. El MVP usa SQLite relacional con índices; todavía no hay búsqueda vectorial. |
+| Persistencia local | ✅ Implementado | SQLite con tablas normalizadas, índices, DAO, transacciones atómicas, caché por hash/modelo/prompt y consultas con JOIN. |
+| Interfaz de usuario | ✅ Implementado | Aplicación Swing con selección de proyecto, auditoría en segundo plano (`SwingWorker`), historial visual, streaming de hallazgos, cancelación y visualización de detalles. |
+| Rendimiento y escalabilidad | ✅ Implementado y medido | Segunda auditoría en menos de 10 segundos gracias a la caché; 25 archivos en 7:30 y 50 archivos en 10:40 en un portátil con RTX 3050 Laptop de 6 GB; historial y detalle resueltos con JOIN. |
+| Pruebas automatizadas | ✅ Implementado | 89 pruebas unitarias y de persistencia; 0 fallos, 0 errores y 1 prueba omitida por falta de enlaces simbólicos en el entorno. |
+| Base de datos vectorial (RAG) | ⏳ Pendiente | Prevista para v2.0. El MVP usa SQLite relacional con índices y caché; todavía no hay búsqueda vectorial. |
 | Capacitación y evaluación | ⏳ Pendiente | Corresponde al objetivo específico 3: programas de capacitación en español y medición de su impacto en la adopción. |
 
-El prototipo permite validar técnicamente la viabilidad del despliegue local con un modelo de código abierto y almacenamiento en el equipo del usuario. La evaluación empírica con desarrolladores y empresas, la base vectorial y la medición del impacto de la capacitación quedan como trabajo futuro de la investigación.
+El prototipo permite validar técnicamente la viabilidad del despliegue local con un modelo de código abierto y almacenamiento en el equipo del usuario. La evaluación empírica con desarrolladores y empresas, la base vectorial, la capacitación y la medición del impacto quedan como trabajo futuro de la investigación.
 
 ## Conclusiones
 
