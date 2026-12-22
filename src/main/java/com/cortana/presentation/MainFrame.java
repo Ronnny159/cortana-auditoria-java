@@ -3,6 +3,7 @@ package com.cortana.presentation;
 import com.cortana.business.OllamaClient;
 import com.cortana.data.DatabaseConnection;
 import com.cortana.modelo.Hallazgo;
+import com.cortana.service.AuditoriaParalelaService;
 import com.cortana.service.AuditoriaService;
 
 import javax.swing.BorderFactory;
@@ -60,7 +61,7 @@ public class MainFrame extends JFrame {
     private final java.util.List<HallazgoConArchivo> hallazgosMostrados = new java.util.ArrayList<>();
 
     public MainFrame() {
-        super("Cortana - Auditor de Código Java");
+        super("Cortana - Auditor de Código Java (Modo Paralelo)");
         setDefaultCloseOperation(JFrame.EXIT_ON_CLOSE);
         setSize(1000, 700);
         setLocationRelativeTo(null);
@@ -227,11 +228,8 @@ public class MainFrame extends JFrame {
     }
 
     /**
-     * FASE 5.3: Streaming de resultados en tiempo real.
-     * 
-     * El SwingWorker publica dos tipos de objetos:
-     * - String: mensajes de progreso ("Auditando archivo 5/25: X.java")
-     * - HallazgoConArchivo: hallazgos individuales para añadir a la tabla
+     * FASE 6: Usa AuditoriaParalelaService en lugar de AuditoriaService.
+     * El servicio paralelo es más rápido en todos los casos.
      */
     private void iniciarAuditoria() {
         if (rutaProyectoSeleccionada == null) {
@@ -242,7 +240,11 @@ public class MainFrame extends JFrame {
         entrarModoAuditoria();
 
         OllamaClient cliente = new OllamaClient("http://localhost:11434", MODELO_USADO);
-        final AuditoriaService servicio = new AuditoriaService(cliente, DB_PATH, MODELO_USADO, VERSION_PROMPT);
+        
+        // CORRECCIÓN: Usar AuditoriaParalelaService en lugar de AuditoriaService
+        final AuditoriaParalelaService servicio = new AuditoriaParalelaService(
+            cliente, DB_PATH, MODELO_USADO, VERSION_PROMPT);
+        
         final Path ruta = rutaProyectoSeleccionada;
 
         SwingWorker<AuditoriaService.ResultadoProyecto, Object> worker =
@@ -273,10 +275,6 @@ public class MainFrame extends JFrame {
                     }
                 }
 
-                /**
-                 * FASE 5.3: Se ejecuta en el EDT cada vez que hay chunks publicados.
-                 * Procesa tanto Strings (progreso) como HallazgoConArchivo (hallazgos).
-                 */
                 @Override
                 protected void process(List<Object> chunks) {
                     for (Object chunk : chunks) {
@@ -317,8 +315,6 @@ public class MainFrame extends JFrame {
                     try {
                         AuditoriaService.ResultadoProyecto resultado = get();
                         if (resultado != null) {
-                            // Los hallazgos ya están en la tabla gracias al streaming.
-                            // Solo actualizamos el estado final y mostramos errores.
                             lblEstado.setText(String.format(
                                 "Estado: Auditoría completada - %d archivos, %d hallazgos, %d errores",
                                 resultado.totalArchivosProcesados(),
@@ -363,7 +359,7 @@ public class MainFrame extends JFrame {
         hallazgosMostrados.clear();
         txtDetalles.setText("");
         lblContadorHallazgos.setText("Hallazgos: 0");
-        lblEstado.setText("Estado: Iniciando auditoría...");
+        lblEstado.setText("Estado: Iniciando auditoría (modo paralelo)...");
     }
 
     private void salirModoAuditoria() {

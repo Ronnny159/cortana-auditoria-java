@@ -2,6 +2,7 @@ package com.cortana.service;
 
 import com.cortana.business.OllamaClient;
 import com.cortana.business.OllamaQueue;
+import com.cortana.service.AuditoriaService.AuditoriaException;
 import com.cortana.util.ParallelFileProcessor;
 
 import java.nio.file.Files;
@@ -25,8 +26,8 @@ public class AuditoriaParalelaService {
     private final int numThreads;
 
     public AuditoriaParalelaService(OllamaClient ollamaClient, String dbPath,
-                                     String modeloUsado, String versionPrompt,
-                                     int numThreads) {
+                                    String modeloUsado, String versionPrompt,
+                                    int numThreads) {
         if (numThreads < 1) throw new IllegalArgumentException("numThreads debe ser >= 1");
         this.ollamaClient = ollamaClient;
         this.dbPath = dbPath;
@@ -35,10 +36,21 @@ public class AuditoriaParalelaService {
         this.numThreads = numThreads;
     }
 
+    // === NUEVO CONSTRUCTOR (4 argumentos) ===
+    /**
+     * Constructor con número de threads automático.
+     * Usa min(4, procesadores disponibles) para no saturar la CPU.
+     */
+    public AuditoriaParalelaService(OllamaClient ollamaClient, String dbPath,
+                                    String modeloUsado, String versionPrompt) {
+        this(ollamaClient, dbPath, modeloUsado, versionPrompt,
+            Math.min(4, Runtime.getRuntime().availableProcessors()));
+    }
+    // === Fin nuevo constructor ===
+
     public AuditoriaParalelaService(OllamaClient ollamaClient) {
         this(ollamaClient, "data/cortana.db",
-             "qwen2.5-coder:7b-instruct-q4_K_M", "fase4-v1",
-             Math.min(4, Runtime.getRuntime().availableProcessors()));
+            "qwen2.5-coder:7b-instruct-q4_K_M", "fase4-v1");
     }
 
     /**
