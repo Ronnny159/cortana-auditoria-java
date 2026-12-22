@@ -310,7 +310,6 @@ cortana-auditoria-java/
 - [ ] Paralelismo de auditorías con `ExecutorService`.
 - [ ] Base de datos vectorial para búsqueda semántica de hallazgos.
 - [ ] Exportación de informes a PDF y Markdown.
-- [ ] Avatar Live2D para interacción visual.
 - [ ] Soporte para más lenguajes (Python, JavaScript).
 - [ ] Comparación de auditorías del mismo archivo a lo largo del tiempo.
 
