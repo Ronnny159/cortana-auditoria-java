@@ -2,7 +2,6 @@ package com.cortana.service;
 
 import com.cortana.business.OllamaClient;
 import com.cortana.business.OllamaQueue;
-import com.cortana.service.AuditoriaService.AuditoriaException;
 import com.cortana.util.ParallelFileProcessor;
 
 import java.nio.file.Files;
@@ -11,11 +10,14 @@ import java.util.ArrayList;
 import java.util.List;
 
 /**
- * Servicio de auditoría con procesamiento paralelo.
+ * Servicio de auditoría con procesamiento HÍBRIDO ADAPTATIVO.
  * 
- * FASE 6: Orquesta FASE 1 (paralelo) + FASE 2 (cola Ollama) + FASE 3 (streaming).
+ * FASE 6: Elige automáticamente el modo óptimo según el tamaño del proyecto:
+ * - < 20 archivos  → Paralelo agresivo (4 threads)
+ * - 20-50 archivos → Paralelo suave (2 threads)
+ * - > 50 archivos  → Secuencial (1 thread, evita contención de I/O)
  * 
- * Mantiene compatibilidad con AuditoriaService original.
+ * Mantiene OllamaQueue siempre (esa sí ayuda en todos los casos).
  */
 public class AuditoriaParalelaService {
 
@@ -23,38 +25,49 @@ public class AuditoriaParalelaService {
     private final String dbPath;
     private final String modeloUsado;
     private final String versionPrompt;
-    private final int numThreads;
+
+    // Umbrales basados en pruebas reales (SabanaLe 19 arch, PetClinic 50 arch)
+    private static final int UMBRAL_PARALELO_AGRESIVO = 20;
+    private static final int UMBRAL_PARALELO_SUAVE = 50;
+    private static final int THREADS_PARALELO_AGRESIVO = 4;
+    private static final int THREADS_PARALELO_SUAVE = 2;
+    private static final int THREADS_SECUENCIAL = 1;
 
     public AuditoriaParalelaService(OllamaClient ollamaClient, String dbPath,
-                                    String modeloUsado, String versionPrompt,
-                                    int numThreads) {
-        if (numThreads < 1) throw new IllegalArgumentException("numThreads debe ser >= 1");
+                                     String modeloUsado, String versionPrompt) {
         this.ollamaClient = ollamaClient;
         this.dbPath = dbPath;
         this.modeloUsado = modeloUsado;
         this.versionPrompt = versionPrompt;
-        this.numThreads = numThreads;
     }
-
-    // === NUEVO CONSTRUCTOR (4 argumentos) ===
-    /**
-     * Constructor con número de threads automático.
-     * Usa min(4, procesadores disponibles) para no saturar la CPU.
-     */
-    public AuditoriaParalelaService(OllamaClient ollamaClient, String dbPath,
-                                    String modeloUsado, String versionPrompt) {
-        this(ollamaClient, dbPath, modeloUsado, versionPrompt,
-            Math.min(4, Runtime.getRuntime().availableProcessors()));
-    }
-    // === Fin nuevo constructor ===
 
     public AuditoriaParalelaService(OllamaClient ollamaClient) {
         this(ollamaClient, "data/cortana.db",
-            "qwen2.5-coder:7b-instruct-q4_K_M", "fase4-v1");
+             "qwen2.5-coder:7b-instruct-q4_K_M", "fase4-v1");
     }
 
     /**
-     * Auditoría completa con paralelismo.
+     * Calcula el número óptimo de threads según el tamaño del proyecto.
+     * 
+     * Basado en métricas reales:
+     * - 19 archivos: 4 threads → 3:42 (42% más rápido que secuencial)
+     * - 50 archivos: 4 threads → 13:44 (28% MÁS LENTO que secuencial)
+     * 
+     * @param numArchivos cantidad de archivos .java a auditar
+     * @return número de threads óptimo
+     */
+    public int calcularThreadsOptimos(int numArchivos) {
+        if (numArchivos < UMBRAL_PARALELO_AGRESIVO) {
+            return THREADS_PARALELO_AGRESIVO;
+        } else if (numArchivos < UMBRAL_PARALELO_SUAVE) {
+            return THREADS_PARALELO_SUAVE;
+        } else {
+            return THREADS_SECUENCIAL;
+        }
+    }
+
+    /**
+     * Auditoría completa con modo híbrido adaptativo.
      * 
      * @param directorioProyecto directorio del proyecto Java
      * @param progreso callback para reportar progreso (opcional)
@@ -66,11 +79,24 @@ public class AuditoriaParalelaService {
             AuditoriaService.ProgresoAuditoria progreso) 
             throws AuditoriaService.AuditoriaException {
         
-        // 1. Descubrir archivos (usa el método existente)
-        AuditoriaService servicioBase = new AuditoriaService(ollamaClient, dbPath, modeloUsado, versionPrompt);
+        // 1. Descubrir archivos
+        AuditoriaService servicioBase = new AuditoriaService(
+            ollamaClient, dbPath, modeloUsado, versionPrompt);
         List<Path> archivos = servicioBase.descubrirArchivosJava(directorioProyecto);
 
-        // 2. FASE 1: Procesamiento paralelo (lectura + hash + caché)
+        // 2. FASE HÍBRIDA: elegir número de threads según tamaño
+        int numThreads = calcularThreadsOptimos(archivos.size());
+        
+        // Notificar al usuario el modo elegido
+        if (progreso != null) {
+            String modo = numThreads == THREADS_PARALELO_AGRESIVO ? "PARALELO (4 threads)" :
+                          numThreads == THREADS_PARALELO_SUAVE ? "PARALELO SUAVE (2 threads)" :
+                          "SECUENCIAL (optimizado para I/O)";
+            progreso.onArchivo(0, archivos.size(), 
+                String.format("Modo: %s para %d archivos", modo, archivos.size()));
+        }
+
+        // 3. FASE 1: Procesamiento (paralelo o secuencial según threads)
         ParallelFileProcessor processor = new ParallelFileProcessor(
             numThreads, dbPath, modeloUsado, versionPrompt);
         
@@ -80,12 +106,12 @@ public class AuditoriaParalelaService {
         } catch (InterruptedException e) {
             Thread.currentThread().interrupt();
             throw new AuditoriaService.AuditoriaException(
-                "Procesamiento paralelo interrumpido",
+                "Procesamiento interrumpido",
                 AuditoriaService.AuditoriaException.Tipo.INTERRUPCION,
                 e);
         }
 
-        // 3. Separar cache-hit de cache-miss
+        // 4. Separar cache-hit de cache-miss
         List<AuditoriaService.ResultadoArchivo> cacheHits = new ArrayList<>();
         List<OllamaQueue.ArchivoPendiente> cacheMiss = new ArrayList<>();
         List<AuditoriaService.ErrorArchivo> errores = new ArrayList<>();
@@ -95,15 +121,11 @@ public class AuditoriaParalelaService {
                 errores.add(new AuditoriaService.ErrorArchivo(
                     r.archivo(), r.error(), AuditoriaService.AuditoriaException.Tipo.IO));
             } else if (r.cacheHit()) {
-                // Cache HIT: reconstruir resultado
                 AuditoriaService.ResultadoArchivo resultado = new AuditoriaService.ResultadoArchivo(
                     r.archivo(), r.hash(), null, r.informeCacheado());
-                
-                // Buscar informeId en BD
                 resultado = buscarInformeId(resultado);
                 cacheHits.add(resultado);
 
-                // Notificar hallazgos (streaming)
                 if (progreso != null) {
                     String nombreArchivo = r.archivo().getFileName().toString();
                     for (com.cortana.modelo.Hallazgo h : r.informeCacheado().hallazgos()) {
@@ -111,7 +133,6 @@ public class AuditoriaParalelaService {
                     }
                 }
             } else {
-                // Cache MISS: añadir a cola de Ollama
                 try {
                     String contenido = Files.readString(r.archivo(), java.nio.charset.StandardCharsets.UTF_8);
                     cacheMiss.add(new OllamaQueue.ArchivoPendiente(r.archivo(), r.hash(), contenido));
@@ -123,7 +144,7 @@ public class AuditoriaParalelaService {
             }
         }
 
-        // 4. FASE 2: Cola optimizada para Ollama
+        // 5. FASE 2: Cola optimizada para Ollama (siempre se usa, ayuda en todos los casos)
         List<AuditoriaService.ResultadoArchivo> resultadosOllama = new ArrayList<>();
         if (!cacheMiss.isEmpty()) {
             OllamaQueue queue = new OllamaQueue(ollamaClient, dbPath, modeloUsado, versionPrompt);
@@ -138,7 +159,7 @@ public class AuditoriaParalelaService {
             }
         }
 
-        // 5. Combinar resultados
+        // 6. Combinar resultados
         List<AuditoriaService.ResultadoArchivo> todos = new ArrayList<>();
         todos.addAll(cacheHits);
         todos.addAll(resultadosOllama);
@@ -153,7 +174,8 @@ public class AuditoriaParalelaService {
     private AuditoriaService.ResultadoArchivo buscarInformeId(
             AuditoriaService.ResultadoArchivo resultado) {
         
-        try (com.cortana.data.DatabaseConnection db = new com.cortana.data.DatabaseConnection(dbPath)) {
+        try (com.cortana.data.DatabaseConnection db = 
+                new com.cortana.data.DatabaseConnection(dbPath)) {
             db.inicializarEsquema();
             com.cortana.data.InformeAuditoriaDAO dao = 
                 new com.cortana.data.InformeAuditoriaDAO(db.getConnection());
