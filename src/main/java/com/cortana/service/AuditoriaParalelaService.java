@@ -4,7 +4,6 @@ import com.cortana.business.OllamaClient;
 import com.cortana.business.OllamaQueue;
 import com.cortana.util.ParallelFileProcessor;
 
-import java.nio.file.Files;
 import java.nio.file.Path;
 import java.util.ArrayList;
 import java.util.List;
@@ -15,7 +14,8 @@ import java.util.List;
  * FASE 6.1: Elige automáticamente el modo óptimo según el tamaño del proyecto.
  * 
  * CORRECCIONES FASE 6.1:
- * - No hace doble consulta SQLite para cache-hit (usa informeId del ResultadoParalelo)
+ * - No re-lee archivos (usa r.contenido() de ResultadoParalelo)
+ * - Combina errores de la cola con errores de FASE 1
  * - Maneja ProcesamientoParaleloException correctamente
  */
 public class AuditoriaParalelaService {
@@ -57,7 +57,9 @@ public class AuditoriaParalelaService {
     /**
      * Auditoría completa con modo híbrido adaptativo.
      * 
-     * CORRECCIÓN FASE 6.1: usa informeId del ResultadoParalelo (no doble consulta).
+     * CORRECCIONES FASE 6.1:
+     * - Usa r.contenido() (no re-lee archivo) → consistencia hash/código
+     * - Combina errores de cola con errores de FASE 1 → trazabilidad completa
      */
     public AuditoriaService.ResultadoProyecto auditarProyecto(
             Path directorioProyecto, 
@@ -94,7 +96,6 @@ public class AuditoriaParalelaService {
                 AuditoriaService.AuditoriaException.Tipo.INTERRUPCION,
                 e);
         } catch (ParallelFileProcessor.ProcesamientoParaleloException e) {
-            // CORRECCIÓN FASE 6.1: no confundir con interrupción
             throw new AuditoriaService.AuditoriaException(
                 "Error en procesamiento paralelo: " + e.getMessage(),
                 AuditoriaService.AuditoriaException.Tipo.OTRO,
@@ -111,7 +112,7 @@ public class AuditoriaParalelaService {
                 errores.add(new AuditoriaService.ErrorArchivo(
                     r.archivo(), r.error(), AuditoriaService.AuditoriaException.Tipo.IO));
             } else if (r.cacheHit()) {
-                // CORRECCIÓN FASE 6.1: usar informeId directamente (no doble consulta)
+                // Cache HIT: usar informeId directo (sin doble consulta)
                 AuditoriaService.ResultadoArchivo resultado = new AuditoriaService.ResultadoArchivo(
                     r.archivo(), r.hash(), r.informeId(), r.informeCacheado());
                 cacheHits.add(resultado);
@@ -123,14 +124,9 @@ public class AuditoriaParalelaService {
                     }
                 }
             } else {
-                try {
-                    String contenido = Files.readString(r.archivo(), java.nio.charset.StandardCharsets.UTF_8);
-                    cacheMiss.add(new OllamaQueue.ArchivoPendiente(r.archivo(), r.hash(), contenido));
-                } catch (java.io.IOException e) {
-                    errores.add(new AuditoriaService.ErrorArchivo(
-                        r.archivo(), "No se pudo leer: " + e.getMessage(),
-                        AuditoriaService.AuditoriaException.Tipo.IO));
-                }
+                // CORRECCIÓN FASE 6.1: usar contenido ya leído (no re-leer del disco)
+                cacheMiss.add(new OllamaQueue.ArchivoPendiente(
+                    r.archivo(), r.hash(), r.contenido()));
             }
         }
 
@@ -139,7 +135,13 @@ public class AuditoriaParalelaService {
         if (!cacheMiss.isEmpty()) {
             OllamaQueue queue = new OllamaQueue(ollamaClient, dbPath, modeloUsado, versionPrompt);
             try {
-                resultadosOllama = queue.procesarCola(cacheMiss, progreso);
+                // CORRECCIÓN FASE 6.1: procesarCola() retorna ResultadoCola
+                OllamaQueue.ResultadoCola resultadoCola = queue.procesarCola(cacheMiss, progreso);
+                resultadosOllama = resultadoCola.resultados();
+                
+                // CORRECCIÓN FASE 6.1: combinar errores de la cola con errores existentes
+                errores.addAll(resultadoCola.errores());
+                
             } catch (AuditoriaService.AuditoriaException e) {
                 if (e.getTipo() == AuditoriaService.AuditoriaException.Tipo.INTERRUPCION) {
                     throw e;

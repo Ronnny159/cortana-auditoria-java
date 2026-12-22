@@ -8,7 +8,6 @@ import com.cortana.service.AuditoriaService;
 
 import java.io.IOException;
 import java.nio.charset.StandardCharsets;
-import java.nio.file.Files;
 import java.nio.file.Path;
 import java.sql.SQLException;
 import java.util.ArrayList;
@@ -17,12 +16,12 @@ import java.util.List;
 /**
  * Cola optimizada para enviar archivos a Ollama.
  * 
- * FASE 6.1: Procesa archivos cache-miss secuencialmente pero sin delays,
- * manteniendo el modelo "caliente" en VRAM.
+ * FASE 6.1: Procesa archivos cache-miss secuencialmente.
  * 
  * CORRECCIONES FASE 6.1:
- * - Usa el contenido ya leído (pendiente.contenido()) en lugar de re-leer
- * - Maneja errores por archivo sin detener toda la cola
+ * - Retorna ResultadoCola con resultados Y errores (trazabilidad completa)
+ * - Usa pendiente.contenido() (no re-lee archivo)
+ * - Errores individuales no detienen la cola
  */
 public class OllamaQueue {
 
@@ -49,15 +48,16 @@ public class OllamaQueue {
     /**
      * Procesa cola de archivos cache-miss.
      * 
-     * CORRECCIÓN FASE 6.1: captura errores por archivo y continúa con el siguiente,
-     * salvo interrupción o error fatal.
+     * CORRECCIÓN FASE 6.1: retorna ResultadoCola con resultados Y errores,
+     * para que AuditoriaParalelaService pueda reportar ambos al usuario.
      */
-    public List<AuditoriaService.ResultadoArchivo> procesarCola(
+    public ResultadoCola procesarCola(
             List<ArchivoPendiente> pendientes,
             AuditoriaService.ProgresoAuditoria progreso) 
             throws AuditoriaService.AuditoriaException {
         
         List<AuditoriaService.ResultadoArchivo> resultados = new ArrayList<>();
+        List<AuditoriaService.ErrorArchivo> errores = new ArrayList<>();
         int total = pendientes.size();
         int actual = 0;
 
@@ -77,7 +77,6 @@ public class OllamaQueue {
             }
 
             try {
-                // CORRECCIÓN FASE 6.1: auditar con el contenido ya leído
                 AuditoriaService.ResultadoArchivo resultado = 
                     auditarConReintentos(pendiente);
                 resultado = guardarInforme(resultado);
@@ -99,27 +98,22 @@ public class OllamaQueue {
                 }
                 
             } catch (AuditoriaService.AuditoriaException e) {
-                // CORRECCIÓN FASE 6.1: errores no fatales no detienen la cola
                 if (e.getTipo() == AuditoriaService.AuditoriaException.Tipo.INTERRUPCION) {
-                    throw e; // Interrupción es fatal
+                    throw e;
                 }
                 
-                // Registrar el error pero continuar con el siguiente archivo
+                // CORRECCIÓN FASE 6.1: registrar error en la lista (no solo en System.err)
+                errores.add(new AuditoriaService.ErrorArchivo(
+                    pendiente.archivo(), e.getMessage(), e.getTipo()));
+                
                 System.err.println("[OllamaQueue] Error en archivo " + 
                     pendiente.archivo().getFileName() + ": " + e.getMessage());
-                
-                // Opcional: añadir un resultado nulo o marcador de error
-                // Por ahora, simplemente continuamos
             }
         }
 
-        return resultados;
+        return new ResultadoCola(resultados, errores);
     }
 
-    /**
-     * Audita un archivo con reintentos automáticos.
-     * CORRECCIÓN FASE 6.1: usa el contenido ya leído del pendiente.
-     */
     private AuditoriaService.ResultadoArchivo auditarConReintentos(ArchivoPendiente pendiente) 
             throws AuditoriaService.AuditoriaException {
         
@@ -127,7 +121,7 @@ public class OllamaQueue {
 
         for (int intento = 1; intento <= maxReintentos; intento++) {
             try {
-                // CORRECCIÓN FASE 6.1: usar contenido ya leído, no re-leer
+                // CORRECCIÓN FASE 6.1: usar contenido ya leído
                 String contenido = pendiente.contenido();
                 
                 InformeAuditoria informe = cliente.auditarCodigo(contenido);
@@ -178,9 +172,6 @@ public class OllamaQueue {
         throw ultimoError;
     }
 
-    /**
-     * Guarda informe en SQLite.
-     */
     private AuditoriaService.ResultadoArchivo guardarInforme(
             AuditoriaService.ResultadoArchivo resultado) 
             throws AuditoriaService.AuditoriaException {
@@ -229,5 +220,14 @@ public class OllamaQueue {
         Path archivo,
         String hash,
         String contenido
+    ) {}
+
+    /**
+     * CORRECCIÓN FASE 6.1: resultado completo de la cola con resultados Y errores.
+     * Permite trazabilidad completa de fallos individuales.
+     */
+    public record ResultadoCola(
+        List<AuditoriaService.ResultadoArchivo> resultados,
+        List<AuditoriaService.ErrorArchivo> errores
     ) {}
 }

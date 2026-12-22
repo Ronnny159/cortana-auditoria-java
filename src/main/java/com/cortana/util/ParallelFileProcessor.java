@@ -17,12 +17,13 @@ import java.util.concurrent.atomic.AtomicInteger;
 /**
  * Procesador paralelo de archivos para auditoría.
  * 
- * FASE 6.1: Lee archivos, calcula hash y consulta caché en paralelo.
- * NO llama a Ollama (eso lo hace OllamaQueue después).
+ * FASE 6.1: Lee archivos UNA SOLA VEZ, calcula hash, consulta caché
+ * y CONSERVA el contenido original para evitar re-lecturas.
  * 
  * CORRECCIONES FASE 6.1:
+ * - ResultadoParalelo incluye contenido (evita re-lectura en AuditoriaParalelaService)
  * - ResultadoParalelo incluye informeId (evita doble consulta SQLite)
- * - Timeout/ExecutionException no se confunden con interrupción
+ * - Nueva excepción ProcesamientoParaleloException (no confunde timeout con interrupción)
  */
 public class ParallelFileProcessor {
 
@@ -40,14 +41,6 @@ public class ParallelFileProcessor {
         this.versionPrompt = versionPrompt;
     }
 
-    /**
-     * Procesa lista de archivos en paralelo.
-     * 
-     * @param archivos lista de archivos .java a procesar
-     * @return lista de resultados (cache-hit o cache-miss)
-     * @throws InterruptedException si el hilo es interrumpido
-     * @throws ProcesamientoParaleloException si hay errores de procesamiento
-     */
     public List<ResultadoParalelo> procesarArchivos(List<Path> archivos) 
             throws InterruptedException, ProcesamientoParaleloException {
         
@@ -66,9 +59,7 @@ public class ParallelFileProcessor {
                 futures.add(future);
             }
 
-            // Recoger resultados (manteniendo orden)
             List<ResultadoParalelo> resultados = new ArrayList<>();
-            List<String> errores = new ArrayList<>();
 
             for (Future<ResultadoParalelo> future : futures) {
                 try {
@@ -94,21 +85,21 @@ public class ParallelFileProcessor {
 
     /**
      * Procesa un archivo individual: leer → hash → consultar caché.
-     * CORRECCIÓN FASE 6.1: incluye informeId en el resultado si es cache-hit.
+     * CORRECCIÓN FASE 6.1: conserva el contenido leído para evitar re-lecturas.
      */
     private ResultadoParalelo procesarArchivoIndividual(Path archivo, int actual, int total) 
             throws InterruptedException {
         
         try {
-            // 1. Leer contenido
+            // 1. Leer contenido (UNA SOLA VEZ en todo el flujo)
             String contenido = Files.readString(archivo, StandardCharsets.UTF_8);
             
             if (contenido.isBlank()) {
-                return new ResultadoParalelo(archivo, null, false, null, null, 
+                return new ResultadoParalelo(archivo, null, false, null, null, null,
                     "Archivo vacío", actual, total);
             }
 
-            // 2. Calcular hash
+            // 2. Calcular hash sobre el contenido leído
             String hash = HashUtil.sha256(contenido);
 
             // 3. Consultar caché
@@ -120,21 +111,21 @@ public class ParallelFileProcessor {
                     dao.buscarPorHashYModelo(hash, modelo, versionPrompt);
 
                 if (cache != null) {
-                    // Cache HIT: incluir informeId para evitar doble consulta
                     InformeAuditoria informe = new InformeAuditoria(
                         cache.puntuacion(), cache.resumen(), cache.hallazgos()
                     );
+                    // Cache HIT: incluye informeId Y contenido
                     return new ResultadoParalelo(archivo, hash, true, informe, 
-                        cache.id(), null, actual, total);
+                        cache.id(), contenido, null, actual, total);
                 } else {
-                    // Cache MISS
+                    // Cache MISS: incluye contenido para evitar re-lectura
                     return new ResultadoParalelo(archivo, hash, false, null, 
-                        null, null, actual, total);
+                        null, contenido, null, actual, total);
                 }
             }
 
         } catch (IOException | SQLException e) {
-            return new ResultadoParalelo(archivo, null, false, null, null, 
+            return new ResultadoParalelo(archivo, null, false, null, null, null,
                 e.getMessage(), actual, total);
         }
     }
@@ -142,23 +133,22 @@ public class ParallelFileProcessor {
     /**
      * Resultado del procesamiento paralelo de un archivo.
      * 
-     * CORRECCIÓN FASE 6.1: añadido informeId para evitar doble consulta SQLite.
+     * CORRECCIÓN FASE 6.1:
+     * - informeId: evita doble consulta SQLite en AuditoriaParalelaService
+     * - contenido: evita re-lectura del archivo (consistencia hash/código)
      */
     public record ResultadoParalelo(
         Path archivo,
         String hash,
         boolean cacheHit,
-        InformeAuditoria informeCacheado,  // null si cache miss
-        Integer informeId,                 // null si cache miss (CORRECCIÓN FASE 6.1)
-        String error,                      // null si éxito
+        InformeAuditoria informeCacheado,
+        Integer informeId,
+        String contenido,       // NUEVO FASE 6.1: contenido original leído
+        String error,
         int actual,
         int total
     ) {}
 
-    /**
-     * Excepción específica para errores de procesamiento paralelo.
-     * CORRECCIÓN FASE 6.1: no se confunde con InterruptedException.
-     */
     public static class ProcesamientoParaleloException extends Exception {
         public ProcesamientoParaleloException(String mensaje, Throwable causa) {
             super(mensaje, causa);
