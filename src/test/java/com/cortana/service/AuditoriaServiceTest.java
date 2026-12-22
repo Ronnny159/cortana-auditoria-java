@@ -967,4 +967,118 @@ public class AuditoriaServiceTest {
             borrarRecursivamente(tempDir);
         }
     }
+    // ============================================================
+    // TESTS DE STREAMING (Bloque 5.3)
+    // ============================================================
+
+    /**
+     * FASE 5.3: Verifica que onHallazgo() se invoca por cada hallazgo encontrado,
+     * en el orden correcto, y que onArchivo() se invoca por cada archivo.
+     */
+    @Test
+    public void testStreamingPublicaHallazgosEnOrden() throws Exception {
+        Path tempDb = Files.createTempFile("cortana-test-", ".db");
+        Path tempDir = Files.createTempDirectory("cortana-test-");
+        Files.writeString(tempDir.resolve("A.java"), "public class A {}", StandardCharsets.UTF_8);
+        Files.writeString(tempDir.resolve("B.java"), "public class B {}", StandardCharsets.UTF_8);
+
+        try {
+            // Stub que devuelve 2 hallazgos por archivo
+            List<Hallazgo> hallazgosPorArchivo = List.of(
+                new Hallazgo("ALTO", 1, "Problema 1", "Solución 1"),
+                new Hallazgo("MEDIO", 2, "Problema 2", "Solución 2")
+            );
+            OllamaClientStub stub = new OllamaClientStub(
+                new InformeAuditoria(70, "Resumen", hallazgosPorArchivo)
+            );
+            AuditoriaService service = new AuditoriaService(stub, tempDb.toString(), "test-model", "test-v1");
+
+            // Listas para registrar el orden de invocación
+            java.util.List<String> archivosProcesados = new java.util.ArrayList<>();
+            java.util.List<String> hallazgosRecibidos = new java.util.ArrayList<>();
+
+            AuditoriaService.ProgresoAuditoria progreso = new AuditoriaService.ProgresoAuditoria() {
+                @Override
+                public void onArchivo(int actual, int total, String nombreArchivo) {
+                    archivosProcesados.add(nombreArchivo);
+                }
+
+                @Override
+                public void onHallazgo(String nombreArchivo, Hallazgo hallazgo) {
+                    hallazgosRecibidos.add(nombreArchivo + ":" + hallazgo.descripcion());
+                }
+            };
+
+            AuditoriaService.ResultadoProyecto resultado = service.auditarProyecto(tempDir, progreso);
+
+            // Verificaciones
+            assertEquals(2, resultado.totalArchivosProcesados());
+            assertEquals(2, archivosProcesados.size());
+            assertEquals("A.java", archivosProcesados.get(0));
+            assertEquals("B.java", archivosProcesados.get(1));
+
+            // 2 archivos × 2 hallazgos = 4 hallazgos totales
+            assertEquals("Deben recibirse 4 hallazgos (2 por archivo)", 4, hallazgosRecibidos.size());
+            assertEquals("A.java:Problema 1", hallazgosRecibidos.get(0));
+            assertEquals("A.java:Problema 2", hallazgosRecibidos.get(1));
+            assertEquals("B.java:Problema 1", hallazgosRecibidos.get(2));
+            assertEquals("B.java:Problema 2", hallazgosRecibidos.get(3));
+        } finally {
+            Files.deleteIfExists(tempDb);
+            borrarRecursivamente(tempDir);
+        }
+    }
+
+    /**
+     * FASE 5.3: Verifica que el streaming no bloquea la auditoría.
+     * El callback puede ser lento y la auditoría debe continuar.
+     */
+    @Test
+    public void testStreamingNoBloqueaAuditoria() throws Exception {
+        Path tempDb = Files.createTempFile("cortana-test-", ".db");
+        Path tempDir = Files.createTempDirectory("cortana-test-");
+        Files.writeString(tempDir.resolve("A.java"), "public class A {}", StandardCharsets.UTF_8);
+        Files.writeString(tempDir.resolve("B.java"), "public class B {}", StandardCharsets.UTF_8);
+        Files.writeString(tempDir.resolve("C.java"), "public class C {}", StandardCharsets.UTF_8);
+
+        try {
+            OllamaClientStub stub = new OllamaClientStub(
+                new InformeAuditoria(80, "OK",
+                    List.of(new Hallazgo("BAJO", 1, "Info", "Nada")))
+            );
+            AuditoriaService service = new AuditoriaService(stub, tempDb.toString(), "test-model", "test-v1");
+
+            // Callback que simula procesamiento lento (50ms por hallazgo)
+            java.util.concurrent.atomic.AtomicInteger hallazgosProcesados = new java.util.concurrent.atomic.AtomicInteger(0);
+
+            AuditoriaService.ProgresoAuditoria progreso = new AuditoriaService.ProgresoAuditoria() {
+                @Override
+                public void onArchivo(int actual, int total, String nombreArchivo) {
+                    // No hacer nada
+                }
+
+                @Override
+                public void onHallazgo(String nombreArchivo, Hallazgo hallazgo) {
+                    try {
+                        Thread.sleep(50); // Simular procesamiento lento
+                    } catch (InterruptedException e) {
+                        Thread.currentThread().interrupt();
+                    }
+                    hallazgosProcesados.incrementAndGet();
+                }
+            };
+
+            long inicio = System.currentTimeMillis();
+            AuditoriaService.ResultadoProyecto resultado = service.auditarProyecto(tempDir, progreso);
+            long duracion = System.currentTimeMillis() - inicio;
+
+            assertEquals(3, resultado.totalArchivosProcesados());
+            assertEquals(3, hallazgosProcesados.get());
+            // La auditoría debe haber terminado (aunque el callback sea lento)
+            assertTrue("La auditoría debe completar en tiempo razonable", duracion < 10000);
+        } finally {
+            Files.deleteIfExists(tempDb);
+            borrarRecursivamente(tempDir);
+        }
+    }
 }

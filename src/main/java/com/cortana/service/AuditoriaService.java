@@ -5,6 +5,7 @@ import com.cortana.business.OllamaConnectionException;
 import com.cortana.business.OllamaValidationException;
 import com.cortana.data.DatabaseConnection;
 import com.cortana.data.InformeAuditoriaDAO;
+import com.cortana.modelo.Hallazgo;
 import com.cortana.modelo.InformeAuditoria;
 import com.cortana.util.HashUtil;
 
@@ -110,9 +111,23 @@ public class AuditoriaService {
         }
     }
 
+    /**
+     * Callback para reportar progreso durante la auditoría de un proyecto.
+     * 
+     * FASE 5.3: Se añade onHallazgo() como método default para mantener
+     * compatibilidad con código existente que solo implementa onArchivo().
+     */
     @FunctionalInterface
     public interface ProgresoAuditoria {
         void onArchivo(int actual, int total, String nombreArchivo);
+
+        /**
+         * Invocado por cada hallazgo encontrado, en tiempo real.
+         * Implementación por defecto vacía para no romper código existente.
+         */
+        default void onHallazgo(String nombreArchivo, Hallazgo hallazgo) {
+            // Implementación por defecto: no hace nada
+        }
     }
 
     // ============================================================
@@ -218,7 +233,6 @@ public class AuditoriaService {
             InformeAuditoriaDAO.InformeDetalle cache = dao.buscarPorHashYModelo(hash, modeloUsado, versionPrompt);
 
             if (cache != null) {
-                // Cache hit: reconstruir informe desde datos de BD
                 InformeAuditoria informeReconstruido = new InformeAuditoria(
                         cache.puntuacion(),
                         cache.resumen(),
@@ -263,7 +277,6 @@ public class AuditoriaService {
         }
 
         // === GUARDA DEFENSIVA (Bloque 5.1) ===
-        // Si el resultado ya tiene un informeId (vino de caché), no duplicar.
         if (resultado.informeId() != null) {
             return resultado;
         }
@@ -323,11 +336,18 @@ public class AuditoriaService {
             try {
                 ResultadoArchivo resultado = auditarArchivo(archivo);
 
-                // === BLOQUE 5.1: solo guardar si no vino de caché ===
                 if (resultado.informeId() == null) {
                     resultado = guardarInforme(resultado);
                 }
-                // === Fin bloque 5.1 ===
+
+                // === FASE 5.3: Notificar hallazgos en tiempo real ===
+                if (progreso != null) {
+                    String nombreArchivo = archivo.getFileName().toString();
+                    for (Hallazgo h : resultado.informe().hallazgos()) {
+                        progreso.onHallazgo(nombreArchivo, h);
+                    }
+                }
+                // === Fin fase 5.3 ===
 
                 resultados.add(resultado);
                 erroresConexionConsecutivos = 0;
