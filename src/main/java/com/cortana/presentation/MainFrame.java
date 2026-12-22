@@ -1,6 +1,7 @@
 package com.cortana.presentation;
 
 import com.cortana.business.OllamaClient;
+import com.cortana.data.DatabaseConnection;
 import com.cortana.modelo.Hallazgo;
 import com.cortana.service.AuditoriaService;
 
@@ -26,6 +27,9 @@ import java.io.File;
 import java.nio.file.Files;
 import java.nio.file.InvalidPathException;
 import java.nio.file.Path;
+import java.sql.ResultSet;
+import java.sql.SQLException;
+import java.sql.Statement;
 import java.util.List;
 
 public class MainFrame extends JFrame {
@@ -47,7 +51,9 @@ public class MainFrame extends JFrame {
     private final JTextArea txtDetalles = new JTextArea(5, 40);
     private final JButton btnIniciarAuditoria = new JButton("Iniciar auditoría");
     private final JButton btnCancelar = new JButton("Cancelar");
+    private final JButton btnVerHistorial = new JButton("Ver historial");
     private final JLabel lblEstado = new JLabel("Estado: Esperando proyecto...");
+    private final JLabel lblContadorHallazgos = new JLabel("Hallazgos: 0");
 
     private Path rutaProyectoSeleccionada;
     private SwingWorker<?, ?> workerActual;
@@ -61,6 +67,26 @@ public class MainFrame extends JFrame {
 
         initComponents();
         initEventos();
+
+        btnVerHistorial.setEnabled(hayInformesEnBD());
+        if (btnVerHistorial.isEnabled()) {
+            lblEstado.setText("Estado: Auditorías previas disponibles en el historial");
+        }
+    }
+
+    private boolean hayInformesEnBD() {
+        try (DatabaseConnection db = new DatabaseConnection(DB_PATH)) {
+            db.inicializarEsquema();
+            try (Statement stmt = db.getConnection().createStatement();
+                 ResultSet rs = stmt.executeQuery("SELECT COUNT(*) FROM informes_auditoria")) {
+                if (rs.next()) {
+                    return rs.getInt(1) > 0;
+                }
+            }
+        } catch (SQLException | RuntimeException e) {
+            System.err.println("[AVISO] No se pudo consultar el historial al iniciar: " + e.getMessage());
+        }
+        return false;
     }
 
     private void initComponents() {
@@ -92,10 +118,13 @@ public class MainFrame extends JFrame {
         JToolBar barraInferior = new JToolBar();
         barraInferior.setFloatable(false);
         barraInferior.setLayout(new FlowLayout(FlowLayout.LEFT, 16, 4));
-        
-        lblEstado.setPreferredSize(new Dimension(450, 24));
+
+        lblEstado.setPreferredSize(new Dimension(350, 24));
         barraInferior.add(lblEstado);
-        
+
+        lblContadorHallazgos.setPreferredSize(new Dimension(120, 24));
+        barraInferior.add(lblContadorHallazgos);
+
         btnIniciarAuditoria.setPreferredSize(new Dimension(160, 32));
         btnIniciarAuditoria.setEnabled(false);
         barraInferior.add(btnIniciarAuditoria);
@@ -103,7 +132,10 @@ public class MainFrame extends JFrame {
         btnCancelar.setPreferredSize(new Dimension(120, 32));
         btnCancelar.setVisible(false);
         barraInferior.add(btnCancelar);
-        
+
+        btnVerHistorial.setPreferredSize(new Dimension(140, 32));
+        barraInferior.add(btnVerHistorial);
+
         add(barraInferior, BorderLayout.SOUTH);
     }
 
@@ -122,6 +154,7 @@ public class MainFrame extends JFrame {
 
         btnIniciarAuditoria.addActionListener(e -> iniciarAuditoria());
         btnCancelar.addActionListener(e -> cancelarAuditoria());
+        btnVerHistorial.addActionListener(e -> HistorialFrame.mostrar(DB_PATH));
     }
 
     private void seleccionarDirectorio() {
@@ -129,7 +162,7 @@ public class MainFrame extends JFrame {
         chooser.setFileSelectionMode(JFileChooser.DIRECTORIES_ONLY);
         chooser.setDialogTitle("Seleccionar proyecto Java");
         chooser.setAcceptAllFileFilterUsed(false);
-        
+
         if (rutaProyectoSeleccionada != null) {
             chooser.setCurrentDirectory(rutaProyectoSeleccionada.toFile());
         }
@@ -158,6 +191,7 @@ public class MainFrame extends JFrame {
         modeloTabla.setRowCount(0);
         hallazgosMostrados.clear();
         txtDetalles.setText("");
+        lblContadorHallazgos.setText("Hallazgos: 0");
     }
 
     private void validarRutaManual() {
@@ -192,6 +226,13 @@ public class MainFrame extends JFrame {
         }
     }
 
+    /**
+     * FASE 5.3: Streaming de resultados en tiempo real.
+     * 
+     * El SwingWorker publica dos tipos de objetos:
+     * - String: mensajes de progreso ("Auditando archivo 5/25: X.java")
+     * - HallazgoConArchivo: hallazgos individuales para añadir a la tabla
+     */
     private void iniciarAuditoria() {
         if (rutaProyectoSeleccionada == null) {
             mostrarError("Selecciona un directorio válido antes de auditar.");
@@ -204,19 +245,26 @@ public class MainFrame extends JFrame {
         final AuditoriaService servicio = new AuditoriaService(cliente, DB_PATH, MODELO_USADO, VERSION_PROMPT);
         final Path ruta = rutaProyectoSeleccionada;
 
-        SwingWorker<AuditoriaService.ResultadoProyecto, String> worker = 
+        SwingWorker<AuditoriaService.ResultadoProyecto, Object> worker =
             new SwingWorker<>() {
                 private AuditoriaService.AuditoriaException errorFatal;
 
                 @Override
                 protected AuditoriaService.ResultadoProyecto doInBackground() throws Exception {
                     try {
-                        return servicio.auditarProyecto(ruta,
-                                (actual, total, nombre) -> publish(
-                                        String.format("Estado: Auditando archivo %d/%d: %s",
-                                                actual, total, nombre)));
+                        return servicio.auditarProyecto(ruta, new AuditoriaService.ProgresoAuditoria() {
+                            @Override
+                            public void onArchivo(int actual, int total, String nombreArchivo) {
+                                publish(String.format("Estado: Auditando archivo %d/%d: %s",
+                                        actual, total, nombreArchivo));
+                            }
+
+                            @Override
+                            public void onHallazgo(String nombreArchivo, Hallazgo hallazgo) {
+                                publish(new HallazgoConArchivo(nombreArchivo, hallazgo));
+                            }
+                        });
                     } catch (AuditoriaService.AuditoriaException e) {
-                        // CORRECCIÓN: referencia completa al enum anidado
                         if (e.getTipo() == AuditoriaService.AuditoriaException.Tipo.INTERRUPCION) {
                             return null;
                         }
@@ -225,10 +273,23 @@ public class MainFrame extends JFrame {
                     }
                 }
 
+                /**
+                 * FASE 5.3: Se ejecuta en el EDT cada vez que hay chunks publicados.
+                 * Procesa tanto Strings (progreso) como HallazgoConArchivo (hallazgos).
+                 */
                 @Override
-                protected void process(List<String> chunks) {
-                    if (!chunks.isEmpty()) {
-                        lblEstado.setText(chunks.get(chunks.size() - 1));
+                protected void process(List<Object> chunks) {
+                    for (Object chunk : chunks) {
+                        if (chunk instanceof String mensaje) {
+                            lblEstado.setText(mensaje);
+                        } else if (chunk instanceof HallazgoConArchivo hca) {
+                            Hallazgo h = hca.hallazgo();
+                            modeloTabla.addRow(new Object[]{
+                                    hca.nombreArchivo(), h.severidad(), h.linea(), h.descripcion()
+                            });
+                            hallazgosMostrados.add(hca);
+                            lblContadorHallazgos.setText("Hallazgos: " + hallazgosMostrados.size());
+                        }
                     }
                 }
 
@@ -256,7 +317,18 @@ public class MainFrame extends JFrame {
                     try {
                         AuditoriaService.ResultadoProyecto resultado = get();
                         if (resultado != null) {
-                            mostrarResultados(resultado);
+                            // Los hallazgos ya están en la tabla gracias al streaming.
+                            // Solo actualizamos el estado final y mostramos errores.
+                            lblEstado.setText(String.format(
+                                "Estado: Auditoría completada - %d archivos, %d hallazgos, %d errores",
+                                resultado.totalArchivosProcesados(),
+                                hallazgosMostrados.size(),
+                                resultado.totalArchivosFallidos()
+                            ));
+
+                            if (resultado.tieneErrores()) {
+                                mostrarErroresClasificados(resultado.errores());
+                            }
                         }
                     } catch (Exception e) {
                         lblEstado.setText("Estado: Error inesperado");
@@ -286,9 +358,11 @@ public class MainFrame extends JFrame {
         btnExaminar.setEnabled(false);
         txtRutaProyecto.setEditable(false);
         btnCancelar.setVisible(true);
+        btnVerHistorial.setEnabled(false);
         modeloTabla.setRowCount(0);
         hallazgosMostrados.clear();
         txtDetalles.setText("");
+        lblContadorHallazgos.setText("Hallazgos: 0");
         lblEstado.setText("Estado: Iniciando auditoría...");
     }
 
@@ -297,30 +371,7 @@ public class MainFrame extends JFrame {
         btnExaminar.setEnabled(true);
         txtRutaProyecto.setEditable(true);
         btnCancelar.setVisible(false);
-    }
-
-    private void mostrarResultados(AuditoriaService.ResultadoProyecto resultado) {
-        for (AuditoriaService.ResultadoArchivo ra : resultado.resultados()) {
-            String nombreArchivo = ra.archivo().getFileName().toString();
-            for (Hallazgo h : ra.informe().hallazgos()) {
-                modeloTabla.addRow(new Object[]{
-                        nombreArchivo, h.severidad(), h.linea(), h.descripcion()
-                });
-                hallazgosMostrados.add(new HallazgoConArchivo(nombreArchivo, h));
-            }
-        }
-
-        int totalHallazgos = hallazgosMostrados.size();
-        lblEstado.setText(String.format(
-            "Estado: Auditoría completada - %d archivos, %d hallazgos, %d errores",
-            resultado.totalArchivosProcesados(),
-            totalHallazgos,
-            resultado.totalArchivosFallidos()
-        ));
-
-        if (resultado.tieneErrores()) {
-            mostrarErroresClasificados(resultado.errores());
-        }
+        btnVerHistorial.setEnabled(true);
     }
 
     private void mostrarErroresClasificados(List<AuditoriaService.ErrorArchivo> errores) {

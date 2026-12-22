@@ -5,6 +5,7 @@ import com.cortana.business.OllamaConnectionException;
 import com.cortana.business.OllamaValidationException;
 import com.cortana.data.DatabaseConnection;
 import com.cortana.data.InformeAuditoriaDAO;
+import com.cortana.modelo.Hallazgo;
 import com.cortana.modelo.InformeAuditoria;
 import com.cortana.util.HashUtil;
 
@@ -83,16 +84,13 @@ public class AuditoriaService {
             AuditoriaException.Tipo tipo
     ) {}
 
-    /**
-     * Excepción tipada: el tipo permite clasificar errores SIN analizar el texto del mensaje.
-     */
     public static class AuditoriaException extends Exception {
         public enum Tipo {
-            COMUNICACION,    // No se pudo hablar con Ollama (timeout, conexión rechazada)
-            VALIDACION,      // Ollama respondió pero su JSON no cumple el contrato
-            IO,              // Error de lectura/escritura de archivos
-            INTERRUPCION,    // El hilo fue cancelado
-            PERSISTENCIA,    // Error al guardar en SQLite
+            COMUNICACION,
+            VALIDACION,
+            IO,
+            INTERRUPCION,
+            PERSISTENCIA,
             OTRO
         }
 
@@ -115,10 +113,21 @@ public class AuditoriaService {
 
     /**
      * Callback para reportar progreso durante la auditoría de un proyecto.
+     * 
+     * FASE 5.3: Se añade onHallazgo() como método default para mantener
+     * compatibilidad con código existente que solo implementa onArchivo().
      */
     @FunctionalInterface
     public interface ProgresoAuditoria {
         void onArchivo(int actual, int total, String nombreArchivo);
+
+        /**
+         * Invocado por cada hallazgo encontrado, en tiempo real.
+         * Implementación por defecto vacía para no romper código existente.
+         */
+        default void onHallazgo(String nombreArchivo, Hallazgo hallazgo) {
+            // Implementación por defecto: no hace nada
+        }
     }
 
     // ============================================================
@@ -216,6 +225,28 @@ public class AuditoriaService {
 
         String hash = HashUtil.sha256(contenido);
 
+        // === BLOQUE 5.1: Consulta de caché ===
+        try (DatabaseConnection db = new DatabaseConnection(dbPath)) {
+            db.inicializarEsquema();
+            InformeAuditoriaDAO dao = new InformeAuditoriaDAO(db.getConnection());
+
+            InformeAuditoriaDAO.InformeDetalle cache = dao.buscarPorHashYModelo(hash, modeloUsado, versionPrompt);
+
+            if (cache != null) {
+                InformeAuditoria informeReconstruido = new InformeAuditoria(
+                        cache.puntuacion(),
+                        cache.resumen(),
+                        cache.hallazgos()
+                );
+                return new ResultadoArchivo(archivoJava, hash, cache.id(), informeReconstruido);
+            }
+        } catch (java.sql.SQLException e) {
+            throw new AuditoriaException("Error al consultar caché: " + e.getMessage(),
+                    AuditoriaException.Tipo.PERSISTENCIA, e);
+        }
+        // === Fin bloque 5.1 ===
+
+        // Cache miss: auditar con Ollama
         InformeAuditoria informe;
         try {
             informe = ollamaClient.auditarCodigo(contenido);
@@ -245,6 +276,12 @@ public class AuditoriaService {
             throw new AuditoriaException("El hash del resultado no es válido", AuditoriaException.Tipo.PERSISTENCIA);
         }
 
+        // === GUARDA DEFENSIVA (Bloque 5.1) ===
+        if (resultado.informeId() != null) {
+            return resultado;
+        }
+        // === Fin guarda defensiva ===
+
         try (DatabaseConnection db = new DatabaseConnection(dbPath)) {
             db.inicializarEsquema();
 
@@ -269,16 +306,10 @@ public class AuditoriaService {
         }
     }
 
-    /**
-     * Versión sin callback (retrocompatible).
-     */
     public ResultadoProyecto auditarProyecto(Path directorioProyecto) throws AuditoriaException {
         return auditarProyecto(directorioProyecto, null);
     }
 
-    /**
-     * Versión con callback de progreso. El callback se invoca ANTES de procesar cada archivo.
-     */
     public ResultadoProyecto auditarProyecto(Path directorioProyecto, ProgresoAuditoria progreso)
             throws AuditoriaException {
         List<Path> archivos = descubrirArchivosJava(directorioProyecto);
@@ -298,19 +329,30 @@ public class AuditoriaService {
                         AuditoriaException.Tipo.INTERRUPCION);
             }
 
-            // Reportar progreso ANTES de procesar
             if (progreso != null) {
                 progreso.onArchivo(actual, total, archivo.getFileName().toString());
             }
 
             try {
                 ResultadoArchivo resultado = auditarArchivo(archivo);
-                resultado = guardarInforme(resultado);
+
+                if (resultado.informeId() == null) {
+                    resultado = guardarInforme(resultado);
+                }
+
+                // === FASE 5.3: Notificar hallazgos en tiempo real ===
+                if (progreso != null) {
+                    String nombreArchivo = archivo.getFileName().toString();
+                    for (Hallazgo h : resultado.informe().hallazgos()) {
+                        progreso.onHallazgo(nombreArchivo, h);
+                    }
+                }
+                // === Fin fase 5.3 ===
+
                 resultados.add(resultado);
                 erroresConexionConsecutivos = 0;
 
             } catch (AuditoriaException e) {
-                // Si es interrupción, propagar inmediatamente (no continuar)
                 if (e.getTipo() == AuditoriaException.Tipo.INTERRUPCION
                         || Thread.currentThread().isInterrupted()) {
                     Thread.currentThread().interrupt();
@@ -319,7 +361,6 @@ public class AuditoriaService {
                             AuditoriaException.Tipo.INTERRUPCION, e);
                 }
 
-                // Clasificar por tipo de excepción, NO por texto
                 if (e.getTipo() == AuditoriaException.Tipo.COMUNICACION) {
                     erroresConexionConsecutivos++;
                     if (erroresConexionConsecutivos >= 2) {

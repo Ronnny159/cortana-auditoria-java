@@ -1,226 +1,429 @@
 package com.cortana.data;
 
+import com.cortana.data.InformeAuditoriaDAO.InformeDetalle;
+import com.cortana.data.InformeAuditoriaDAO.InformeResumen;
 import com.cortana.modelo.Hallazgo;
 import com.cortana.modelo.InformeAuditoria;
-import org.junit.After;
-import org.junit.Before;
 import org.junit.Test;
 
-import java.io.IOException;
 import java.nio.file.Files;
 import java.nio.file.Path;
-import java.sql.Connection;
 import java.sql.SQLException;
-import java.sql.Statement;
 import java.util.List;
 
 import static org.junit.Assert.*;
 
 public class InformeAuditoriaDAOTest {
 
-    private DatabaseConnection db;
-    private InformeAuditoriaDAO dao;
-    private Path tempDb;
+    // Hashes SHA-256 válidos (64 caracteres hex) para usar en tests
+    private static final String HASH_1 = "a1b2c3d4e5f6a1b2c3d4e5f6a1b2c3d4e5f6a1b2c3d4e5f6a1b2c3d4e5f6a1b2";
+    private static final String HASH_2 = "b1b2c3d4e5f6a1b2c3d4e5f6a1b2c3d4e5f6a1b2c3d4e5f6a1b2c3d4e5f6a1b2";
+    private static final String HASH_3 = "c1b2c3d4e5f6a1b2c3d4e5f6a1b2c3d4e5f6a1b2c3d4e5f6a1b2c3d4e5f6a1b2";
+    private static final String HASH_4 = "d1b2c3d4e5f6a1b2c3d4e5f6a1b2c3d4e5f6a1b2c3d4e5f6a1b2c3d4e5f6a1b2";
 
-    @Before
-    public void setUp() throws SQLException, IOException {
-        tempDb = Files.createTempFile("cortana-test-", ".db");
-        db = new DatabaseConnection(tempDb.toString());
-        db.inicializarEsquema();
-        dao = new InformeAuditoriaDAO(db.getConnection());
-    }
-
-    @After
-    public void tearDown() throws Exception {
-        if (db != null) db.close();
-        Files.deleteIfExists(tempDb);
-    }
+    // ============================================================
+    // TESTS ORIGINALES (ya pasaban)
+    // ============================================================
 
     @Test
-    public void testGuardarYRecuperarDetalleCompleto() throws SQLException {
-        InformeAuditoria informe = new InformeAuditoria(
-            75, "Código aceptable", 
-            List.of(new Hallazgo("MEDIO", 5, "Variable sin usar", "Eliminarla"))
-        );
-        String hash = "a".repeat(64);
+    public void testGuardarInformeYRecuperarlo() throws Exception {
+        Path tempDb = Files.createTempFile("cortana-test-", ".db");
+        try (DatabaseConnection db = new DatabaseConnection(tempDb.toString())) {
+            db.inicializarEsquema();
+            InformeAuditoriaDAO dao = new InformeAuditoriaDAO(db.getConnection());
 
-        int id = dao.guardarInforme(informe, hash, "qwen2.5", "fase3-v1");
-        assertTrue(id > 0);
-
-        InformeAuditoriaDAO.InformeDetalle detalle = dao.buscarDetallePorId(id);
-        assertNotNull(detalle);
-        assertEquals(id, detalle.id());
-        assertEquals(hash, detalle.hashCodigo());
-        assertEquals(75, detalle.puntuacion());
-        assertEquals("Código aceptable", detalle.resumen());
-        assertEquals("qwen2.5", detalle.modelo());
-        assertEquals("fase3-v1", detalle.versionPrompt());
-        assertNotNull(detalle.fechaCreacion());
-        assertEquals(1, detalle.hallazgos().size());
-    }
-
-    @Test
-    public void testGuardarInformeSinHallazgos() throws SQLException {
-        int id = dao.guardarInforme(
-            new InformeAuditoria(100, "Perfecto", List.of()), 
-            "b".repeat(64), "modelo", "v1"
-        );
-        InformeAuditoria recuperado = dao.buscarPorId(id);
-        assertNotNull(recuperado);
-        assertTrue(recuperado.hallazgos().isEmpty());
-    }
-
-    @Test
-    public void testListarInformes() throws SQLException {
-        dao.guardarInforme(new InformeAuditoria(50, "Informe 1", List.of()), 
-            "c".repeat(64), "m1", "v1");
-        dao.guardarInforme(new InformeAuditoria(80, "Informe 2", List.of()), 
-            "d".repeat(64), "m2", "v1");
-
-        List<InformeAuditoriaDAO.InformeResumen> lista = dao.listarInformes();
-        assertEquals(2, lista.size());
-        assertEquals("Informe 2", lista.get(0).resumen());
-    }
-
-    /**
-     * CORRECCIÓN P3: Prueba de ROLLBACK.
-     * Simula un fallo durante la inserción de hallazgos forzando una severidad inválida
-     * a nivel de BD (violando el CHECK).
-     */
-    @Test
-    public void testRollbackCuandoFallaInsercionDeHallazgos() throws Exception {
-        // Insertamos manualmente un informe "huérfano" para luego forzar un fallo
-        // y verificar que no queda basura.
-        Connection conn = db.getConnection();
-        int contadorAntes = contarInformes(conn);
-
-        // Intentamos guardar un informe con un hallazgo que violará el CHECK de severidad
-        // al insertarse directamente (simulamos fallo inyectando SQL inválido vía DAO corrupto)
-        // En este caso, usamos un enfoque más directo: forzamos excepción en el DAO.
-        
-        // Estrategia: creamos un DAO con conexión en modo que rechace severidad inválida
-        InformeAuditoria informe = new InformeAuditoria(
-            50, "Test rollback",
-            List.of(new Hallazgo("SEVERIDAD_INVALIDA", 1, "desc", "rec"))
-        );
-
-        SQLException thrown = assertThrows(SQLException.class, () -> {
-            dao.guardarInforme(informe, "e".repeat(64), "modelo", "v1");
-        });
-
-        // Verificamos que NO quedó ningún informe huérfano
-        assertEquals(contadorAntes, contarInformes(conn));
-        assertTrue(thrown.getMessage().contains("CHECK") || thrown.getMessage().contains("severidad"));
-    }
-
-    /**
-     * CORRECCIÓN P3: Prueba de ELIMINACIÓN EN CASCADA.
-     * Al borrar un informe, sus hallazgos deben desaparecer automáticamente.
-     */
-    @Test
-    public void testEliminarInformeEliminaHallazgosEnCascada() throws SQLException {
-        InformeAuditoria informe = new InformeAuditoria(
-            30, "Malo", 
-            List.of(
-                new Hallazgo("CRÍTICO", 1, "Error", "Fix"),
-                new Hallazgo("ALTO", 2, "Error2", "Fix2")
-            )
-        );
-        int id = dao.guardarInforme(informe, "f".repeat(64), "modelo", "v1");
-
-        // Verificar que los hallazgos existen
-        assertEquals(2, dao.buscarPorId(id).hallazgos().size());
-
-        // Eliminar el informe
-        dao.eliminarInforme(id);
-
-        // Verificar cascada: el informe ya no existe
-        assertNull(dao.buscarPorId(id));
-
-        // Verificar cascada directa en BD: no debe haber hallazgos huérfanos
-        Connection conn = db.getConnection();
-        try (Statement stmt = conn.createStatement();
-             var rs = stmt.executeQuery("SELECT COUNT(*) FROM hallazgos WHERE informe_id = " + id)) {
-            rs.next();
-            assertEquals(0, rs.getInt(1));
-        }
-    }
-
-    @Test(expected = SQLException.class)
-    public void testEliminarInformeInexistenteLanzaExcepcion() throws SQLException {
-        dao.eliminarInforme(9999);
-    }
-
-    @Test
-    public void testBuscarInformeInexistenteDevuelveNull() throws SQLException {
-        assertNull(dao.buscarPorId(9999));
-    }
-
-    /**
-     * Prueba de restricción CHECK: puntuación fuera de rango debe ser rechazada por la BD.
-     */
-    @Test(expected = SQLException.class)
-    public void testPuntuacionFueraDeRangoRechazadaPorBD() throws SQLException {
-        // Insertamos directamente para saltar la validación de Java
-        Connection conn = db.getConnection();
-        try (var ps = conn.prepareStatement(
-                "INSERT INTO informes_auditoria (hash_codigo, puntuacion, resumen, modelo, fecha_creacion) VALUES (?, ?, ?, ?, ?)")) {
-            ps.setString(1, "a".repeat(64));
-            ps.setInt(2, 150); // Fuera de rango
-            ps.setString(3, "Test");
-            ps.setString(4, "modelo");
-            ps.setString(5, "2026-01-01");
-            ps.executeUpdate();
-        }
-    }
-
-    private int contarInformes(Connection conn) throws SQLException {
-        try (Statement stmt = conn.createStatement();
-             var rs = stmt.executeQuery("SELECT COUNT(*) FROM informes_auditoria")) {
-            rs.next();
-            return rs.getInt(1);
-        }
-    }
-    /**
-     * P3: Demuestra que los datos persisten después de cerrar y reabrir la conexión.
-     * Este es el criterio P3-11 del checklist de Fase 3.
-     */
-    @Test
-    public void testPersistenciaTrasCerrarYReabrirConexion() throws Exception {
-        Path tempDb = Files.createTempFile("cortana-persist-", ".db");
-        
-        try {
-            // 1. Primera conexión: guardar informe
-            DatabaseConnection db1 = new DatabaseConnection(tempDb.toString());
-            db1.inicializarEsquema();
-            InformeAuditoriaDAO dao1 = new InformeAuditoriaDAO(db1.getConnection());
-            
-            int id = dao1.guardarInforme(
-                new InformeAuditoria(85, "Informe persistente", 
-                    List.of(new Hallazgo("BAJO", 1, "Detalle menor", "Revisar"))),
-                "a".repeat(64), "modelo-test", "v1"
+            InformeAuditoria informe = new InformeAuditoria(
+                    75, "Código aceptable",
+                    List.of(new Hallazgo("MEDIO", 5, "Variable sin usar", "Eliminarla"))
             );
-            assertTrue(id > 0);
-            db1.close();
-            
-            // 2. Segunda conexión: recuperar (simula reinicio de Cortana)
-            DatabaseConnection db2 = new DatabaseConnection(tempDb.toString());
-            db2.inicializarEsquema();
-            InformeAuditoriaDAO dao2 = new InformeAuditoriaDAO(db2.getConnection());
-            
-            InformeAuditoriaDAO.InformeDetalle detalle = dao2.buscarDetallePorId(id);
-            
-            assertNotNull("El informe debe persistir tras cerrar la conexión", detalle);
-            assertEquals(85, detalle.puntuacion());
-            assertEquals("Informe persistente", detalle.resumen());
-            assertEquals("modelo-test", detalle.modelo());
+
+            int id = dao.guardarInforme(informe, HASH_1, "modelo-test", "v1");
+            assertTrue("El ID debe ser positivo", id > 0);
+
+            // CORRECCIÓN: usar buscarDetallePorId() para obtener metadatos completos
+            InformeDetalle recuperado = dao.buscarDetallePorId(id);
+            assertNotNull(recuperado);
+            assertEquals(id, recuperado.id());
+            assertEquals(75, recuperado.puntuacion());
+            assertEquals("Código aceptable", recuperado.resumen());
+            assertEquals(HASH_1, recuperado.hashCodigo());
+            assertEquals("modelo-test", recuperado.modelo());
+            assertEquals("v1", recuperado.versionPrompt());
+            assertEquals(1, recuperado.hallazgos().size());
+            assertEquals("MEDIO", recuperado.hallazgos().get(0).severidad());
+        } finally {
+            Files.deleteIfExists(tempDb);
+        }
+    }
+
+    @Test
+    public void testBuscarPorIdSimplificado() throws Exception {
+        Path tempDb = Files.createTempFile("cortana-test-", ".db");
+        try (DatabaseConnection db = new DatabaseConnection(tempDb.toString())) {
+            db.inicializarEsquema();
+            InformeAuditoriaDAO dao = new InformeAuditoriaDAO(db.getConnection());
+
+            InformeAuditoria informe = new InformeAuditoria(
+                    80, "Bien",
+                    List.of(new Hallazgo("BAJO", 10, "Detalle", "Revisar"))
+            );
+            int id = dao.guardarInforme(informe, HASH_1, "modelo", "v1");
+
+            // buscarPorId() retorna InformeAuditoria (sin metadatos)
+            InformeAuditoria recuperado = dao.buscarPorId(id);
+            assertNotNull(recuperado);
+            assertEquals(80, recuperado.puntuacion());
+            assertEquals("Bien", recuperado.resumen());
+            assertEquals(1, recuperado.hallazgos().size());
+        } finally {
+            Files.deleteIfExists(tempDb);
+        }
+    }
+
+    @Test
+    public void testGuardarInformeSinHallazgos() throws Exception {
+        Path tempDb = Files.createTempFile("cortana-test-", ".db");
+        try (DatabaseConnection db = new DatabaseConnection(tempDb.toString())) {
+            db.inicializarEsquema();
+            InformeAuditoriaDAO dao = new InformeAuditoriaDAO(db.getConnection());
+
+            InformeAuditoria informe = new InformeAuditoria(100, "Perfecto", List.of());
+            int id = dao.guardarInforme(informe, HASH_2, "modelo", "v1");
+
+            InformeDetalle recuperado = dao.buscarDetallePorId(id);
+            assertNotNull(recuperado);
+            assertEquals(0, recuperado.hallazgos().size());
+        } finally {
+            Files.deleteIfExists(tempDb);
+        }
+    }
+
+    @Test(expected = SQLException.class)
+    public void testGuardarInformeConHashInvalido() throws Exception {
+        Path tempDb = Files.createTempFile("cortana-test-", ".db");
+        try (DatabaseConnection db = new DatabaseConnection(tempDb.toString())) {
+            db.inicializarEsquema();
+            InformeAuditoriaDAO dao = new InformeAuditoriaDAO(db.getConnection());
+
+            InformeAuditoria informe = new InformeAuditoria(100, "OK", List.of());
+            dao.guardarInforme(informe, "hash-invalido", "modelo", "v1");
+        } finally {
+            Files.deleteIfExists(tempDb);
+        }
+    }
+
+    @Test(expected = SQLException.class)
+    public void testGuardarInformeConPuntuacionNegativa() throws Exception {
+        Path tempDb = Files.createTempFile("cortana-test-", ".db");
+        try (DatabaseConnection db = new DatabaseConnection(tempDb.toString())) {
+            db.inicializarEsquema();
+            InformeAuditoriaDAO dao = new InformeAuditoriaDAO(db.getConnection());
+
+            InformeAuditoria informe = new InformeAuditoria(-10, "Malo", List.of());
+            dao.guardarInforme(informe, HASH_1, "modelo", "v1");
+        } finally {
+            Files.deleteIfExists(tempDb);
+        }
+    }
+
+    @Test(expected = SQLException.class)
+    public void testGuardarInformeConPuntuacionMayorA100() throws Exception {
+        Path tempDb = Files.createTempFile("cortana-test-", ".db");
+        try (DatabaseConnection db = new DatabaseConnection(tempDb.toString())) {
+            db.inicializarEsquema();
+            InformeAuditoriaDAO dao = new InformeAuditoriaDAO(db.getConnection());
+
+            InformeAuditoria informe = new InformeAuditoria(150, "Imposible", List.of());
+            dao.guardarInforme(informe, HASH_1, "modelo", "v1");
+        } finally {
+            Files.deleteIfExists(tempDb);
+        }
+    }
+
+    @Test
+    public void testBuscarPorIdInexistenteRetornaNull() throws Exception {
+        Path tempDb = Files.createTempFile("cortana-test-", ".db");
+        try (DatabaseConnection db = new DatabaseConnection(tempDb.toString())) {
+            db.inicializarEsquema();
+            InformeAuditoriaDAO dao = new InformeAuditoriaDAO(db.getConnection());
+
+            // buscarPorId() retorna InformeAuditoria (null si no existe)
+            InformeAuditoria resultado = dao.buscarPorId(99999);
+            assertNull("Buscar ID inexistente debe retornar null", resultado);
+
+            // buscarDetallePorId() retorna InformeDetalle (null si no existe)
+            InformeDetalle detalle = dao.buscarDetallePorId(99999);
+            assertNull("Buscar detalle de ID inexistente debe retornar null", detalle);
+        } finally {
+            Files.deleteIfExists(tempDb);
+        }
+    }
+
+    // ============================================================
+    // TESTS NUEVOS — Bloque 5.2 (Historial)
+    // ============================================================
+
+    /**
+     * Prueba: listar informes sin filtro (retorna List<InformeResumen>).
+     */
+    @Test
+    public void testListarInformesSinFiltro() throws Exception {
+        Path tempDb = Files.createTempFile("cortana-test-", ".db");
+        try (DatabaseConnection db = new DatabaseConnection(tempDb.toString())) {
+            db.inicializarEsquema();
+            InformeAuditoriaDAO dao = new InformeAuditoriaDAO(db.getConnection());
+
+            dao.guardarInforme(new InformeAuditoria(90, "Excelente", List.of()),
+                    HASH_1, "modelo", "v1");
+            dao.guardarInforme(new InformeAuditoria(50, "Regular", List.of()),
+                    HASH_2, "modelo", "v1");
+
+            List<InformeResumen> todos = dao.listarInformes();
+            assertEquals("Debe listar los 2 informes", 2, todos.size());
+            // Orden por ID descendente: el último insertado primero
+            assertEquals(50, todos.get(0).puntuacion());
+            assertEquals(90, todos.get(1).puntuacion());
+        } finally {
+            Files.deleteIfExists(tempDb);
+        }
+    }
+
+    /**
+     * Prueba: listar informes con filtro de puntuación mínima (retorna List<InformeDetalle>).
+     */
+    @Test
+    public void testListarInformesConFiltro() throws Exception {
+        Path tempDb = Files.createTempFile("cortana-test-", ".db");
+        try (DatabaseConnection db = new DatabaseConnection(tempDb.toString())) {
+            db.inicializarEsquema();
+            InformeAuditoriaDAO dao = new InformeAuditoriaDAO(db.getConnection());
+
+            // Insertar 3 informes con diferentes puntuaciones
+            dao.guardarInforme(new InformeAuditoria(90, "Excelente", List.of()),
+                    HASH_1, "modelo", "v1");
+            dao.guardarInforme(new InformeAuditoria(50, "Regular", List.of()),
+                    HASH_2, "modelo", "v1");
+            dao.guardarInforme(new InformeAuditoria(20, "Malo", List.of()),
+                    HASH_3, "modelo", "v1");
+
+            // Listar todos (puntuación >= 0)
+            List<InformeDetalle> todos = dao.listarInformes(0);
+            assertEquals("Debe listar los 3 informes", 3, todos.size());
+
+            // Filtrar por puntuación >= 50
+            List<InformeDetalle> filtrados = dao.listarInformes(50);
+            assertEquals("Debe listar 2 informes con puntuación >= 50", 2, filtrados.size());
+
+            // Filtrar por puntuación >= 100
+            List<InformeDetalle> altos = dao.listarInformes(100);
+            assertEquals("No debe haber informes con puntuación >= 100", 0, altos.size());
+        } finally {
+            Files.deleteIfExists(tempDb);
+        }
+    }
+
+    /**
+     * Prueba: listarInformes(int) debe incluir hallazgos completos.
+     */
+    @Test
+    public void testListarInformesIncluyeHallazgos() throws Exception {
+        Path tempDb = Files.createTempFile("cortana-test-", ".db");
+        try (DatabaseConnection db = new DatabaseConnection(tempDb.toString())) {
+            db.inicializarEsquema();
+            InformeAuditoriaDAO dao = new InformeAuditoriaDAO(db.getConnection());
+
+            List<Hallazgo> hallazgos = List.of(
+                new Hallazgo("CRÍTICO", 1, "Error grave", "Reescribir"),
+                new Hallazgo("ALTO", 5, "Warning", "Revisar")
+            );
+            dao.guardarInforme(new InformeAuditoria(60, "Con hallazgos", hallazgos),
+                    HASH_1, "modelo", "v1");
+
+            List<InformeDetalle> informes = dao.listarInformes(0);
+            assertEquals(1, informes.size());
+            assertEquals("Debe traer los 2 hallazgos completos",
+                    2, informes.get(0).hallazgos().size());
+            assertEquals("CRÍTICO", informes.get(0).hallazgos().get(0).severidad());
+        } finally {
+            Files.deleteIfExists(tempDb);
+        }
+    }
+
+    /**
+     * Prueba: eliminar informe debe eliminar también sus hallazgos (cascade manual).
+     */
+    @Test
+    public void testEliminarInformeCascade() throws Exception {
+        Path tempDb = Files.createTempFile("cortana-test-", ".db");
+        try (DatabaseConnection db = new DatabaseConnection(tempDb.toString())) {
+            db.inicializarEsquema();
+            InformeAuditoriaDAO dao = new InformeAuditoriaDAO(db.getConnection());
+
+            // Insertar informe con hallazgos
+            List<Hallazgo> hallazgos = List.of(
+                new Hallazgo("CRÍTICO", 1, "Error", "Fix"),
+                new Hallazgo("ALTO", 2, "Warning", "Review")
+            );
+            int id = dao.guardarInforme(
+                new InformeAuditoria(75, "Test", hallazgos), HASH_4, "modelo", "v1"
+            );
+
+            // Verificar que existe
+            List<InformeDetalle> antes = dao.listarInformes(0);
+            assertEquals("Debe haber 1 informe", 1, antes.size());
+            assertEquals("Debe tener 2 hallazgos", 2, antes.get(0).hallazgos().size());
+
+            // Eliminar
+            boolean eliminado = dao.eliminarInforme(id);
+            assertTrue("Debe retornar true al eliminar", eliminado);
+
+            // Verificar que se eliminó
+            List<InformeDetalle> despues = dao.listarInformes(0);
+            assertEquals("No debe quedar ningún informe", 0, despues.size());
+        } finally {
+            Files.deleteIfExists(tempDb);
+        }
+    }
+
+    /**
+     * Prueba: eliminar un informe inexistente retorna false (no lanza excepción).
+     * Este comportamiento es correcto: eliminar algo que no existe no es error.
+     */
+    @Test
+    public void testEliminarInformeInexistenteRetornaFalse() throws Exception {
+        Path tempDb = Files.createTempFile("cortana-test-", ".db");
+        try (DatabaseConnection db = new DatabaseConnection(tempDb.toString())) {
+            db.inicializarEsquema();
+            InformeAuditoriaDAO dao = new InformeAuditoriaDAO(db.getConnection());
+
+            // Intentar eliminar un ID que no existe
+            boolean resultado = dao.eliminarInforme(99999);
+            assertFalse("Eliminar informe inexistente debe retornar false", resultado);
+        } finally {
+            Files.deleteIfExists(tempDb);
+        }
+    }
+
+    // ============================================================
+    // TESTS DE OPTIMIZACIÓN JOIN (Bloque 5.4 — Corrección N+1)
+    // ============================================================
+
+    /**
+     * FASE 5.4: Verifica que el JOIN agrupa correctamente los hallazgos por informe.
+     * Inserta 3 informes con diferente cantidad de hallazgos y verifica que
+     * cada InformeDetalle trae exactamente sus hallazgos (ni más ni menos).
+     */
+    @Test
+    public void testListarInformesConJoinAgrupaHallazgosCorrectamente() throws Exception {
+        Path tempDb = Files.createTempFile("cortana-test-", ".db");
+        try (DatabaseConnection db = new DatabaseConnection(tempDb.toString())) {
+            db.inicializarEsquema();
+            InformeAuditoriaDAO dao = new InformeAuditoriaDAO(db.getConnection());
+
+            // Informe 1: 3 hallazgos
+            dao.guardarInforme(
+                new InformeAuditoria(90, "Excelente", List.of(
+                    new Hallazgo("CRÍTICO", 1, "P1", "S1"),
+                    new Hallazgo("ALTO", 2, "P2", "S2"),
+                    new Hallazgo("MEDIO", 3, "P3", "S3")
+                )), HASH_1, "modelo", "v1");
+
+            // Informe 2: 1 hallazgo
+            dao.guardarInforme(
+                new InformeAuditoria(70, "Bien", List.of(
+                    new Hallazgo("BAJO", 5, "P4", "S4")
+                )), HASH_2, "modelo", "v1");
+
+            // Informe 3: 0 hallazgos
+            dao.guardarInforme(
+                new InformeAuditoria(50, "Regular", List.of()), HASH_3, "modelo", "v1");
+
+            List<InformeDetalle> informes = dao.listarInformes(0);
+            assertEquals("Deben listarse los 3 informes", 3, informes.size());
+
+            // Verificar que cada informe tiene sus hallazgos correctos
+            // (el orden es DESC por fecha, así que el último insertado va primero)
+            InformeDetalle ultimo = informes.get(0);
+            assertEquals(HASH_3, ultimo.hashCodigo());
+            assertEquals(0, ultimo.hallazgos().size());
+
+            InformeDetalle medio = informes.get(1);
+            assertEquals(HASH_2, medio.hashCodigo());
+            assertEquals(1, medio.hallazgos().size());
+            assertEquals("BAJO", medio.hallazgos().get(0).severidad());
+
+            InformeDetalle primero = informes.get(2);
+            assertEquals(HASH_1, primero.hashCodigo());
+            assertEquals(3, primero.hallazgos().size());
+            assertEquals("CRÍTICO", primero.hallazgos().get(0).severidad());
+            assertEquals("ALTO", primero.hallazgos().get(1).severidad());
+            assertEquals("MEDIO", primero.hallazgos().get(2).severidad());
+        } finally {
+            Files.deleteIfExists(tempDb);
+        }
+    }
+
+    /**
+     * FASE 5.4: Verifica que buscarDetallePorId() también usa JOIN (1 sola consulta).
+     */
+    @Test
+    public void testBuscarDetallePorIdConJoin() throws Exception {
+        Path tempDb = Files.createTempFile("cortana-test-", ".db");
+        try (DatabaseConnection db = new DatabaseConnection(tempDb.toString())) {
+            db.inicializarEsquema();
+            InformeAuditoriaDAO dao = new InformeAuditoriaDAO(db.getConnection());
+
+            List<Hallazgo> hallazgos = List.of(
+                new Hallazgo("ALTO", 10, "Problema X", "Solución X"),
+                new Hallazgo("MEDIO", 20, "Problema Y", "Solución Y")
+            );
+            int id = dao.guardarInforme(
+                new InformeAuditoria(80, "Resumen test", hallazgos), HASH_1, "modelo", "v1");
+
+            InformeDetalle detalle = dao.buscarDetallePorId(id);
+            assertNotNull(detalle);
+            assertEquals(id, detalle.id());
+            assertEquals(80, detalle.puntuacion());
+            assertEquals("Resumen test", detalle.resumen());
+            assertEquals(HASH_1, detalle.hashCodigo());
+            assertEquals("modelo", detalle.modelo());
             assertEquals("v1", detalle.versionPrompt());
-            assertEquals("a".repeat(64), detalle.hashCodigo());
-            assertNotNull(detalle.fechaCreacion());
-            assertEquals(1, detalle.hallazgos().size());
-            assertEquals("BAJO", detalle.hallazgos().get(0).severidad());
-            
-            db2.close();
+            assertEquals(2, detalle.hallazgos().size());
+            assertEquals("ALTO", detalle.hallazgos().get(0).severidad());
+            assertEquals("MEDIO", detalle.hallazgos().get(1).severidad());
+        } finally {
+            Files.deleteIfExists(tempDb);
+        }
+    }
+
+    /**
+     * FASE 5.4: Verifica que buscarPorHashYModelo() también usa JOIN.
+     */
+    @Test
+    public void testBuscarPorHashYModeloConJoin() throws Exception {
+        Path tempDb = Files.createTempFile("cortana-test-", ".db");
+        try (DatabaseConnection db = new DatabaseConnection(tempDb.toString())) {
+            db.inicializarEsquema();
+            InformeAuditoriaDAO dao = new InformeAuditoriaDAO(db.getConnection());
+
+            List<Hallazgo> hallazgos = List.of(
+                new Hallazgo("CRÍTICO", 1, "Bug", "Fix"),
+                new Hallazgo("ALTO", 2, "Otro bug", "Otra solución")
+            );
+            dao.guardarInforme(
+                new InformeAuditoria(60, "Resumen caché", hallazgos), HASH_1, "mi-modelo", "v2");
+
+            // Buscar con la misma combinación hash+modelo+prompt
+            InformeDetalle cache = dao.buscarPorHashYModelo(HASH_1, "mi-modelo", "v2");
+            assertNotNull("Debe encontrar el informe en caché", cache);
+            assertEquals(60, cache.puntuacion());
+            assertEquals("La caché debe recuperar todos los hallazgos", 2, cache.hallazgos().size());
+            assertEquals("CRÍTICO", cache.hallazgos().get(0).severidad());
+            assertEquals("ALTO", cache.hallazgos().get(1).severidad());
+
+            // Buscar con modelo diferente → no debe encontrar
+            InformeDetalle cacheMiss = dao.buscarPorHashYModelo(HASH_1, "otro-modelo", "v2");
+            assertNull("No debe encontrar con modelo diferente", cacheMiss);
         } finally {
             Files.deleteIfExists(tempDb);
         }

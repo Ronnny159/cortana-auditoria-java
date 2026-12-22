@@ -10,6 +10,7 @@ import java.io.IOException;
 import java.nio.charset.StandardCharsets;
 import java.nio.file.Files;
 import java.nio.file.Path;
+import java.util.HashSet;
 import java.util.List;
 import java.util.Set;
 import java.util.concurrent.CountDownLatch;
@@ -93,11 +94,10 @@ public class AuditoriaServiceTest {
         @Override
         public InformeAuditoria auditarCodigo(String codigoJava)
                 throws IOException, InterruptedException {
-            // CORRECCIÓN: usar OllamaConnectionException para que se clasifique como COMUNICACION
             throw new com.cortana.business.OllamaConnectionException(
                     "No se pudo conectar con Ollama en http://localhost:11434");
         }
-}
+    }
 
     // ============================================================
     // HELPERS
@@ -612,13 +612,6 @@ public class AuditoriaServiceTest {
         }
     }
 
-    /**
-     * Prueba de interrupción DURANTE la ejecución real.
-     * Verifica que:
-     * 1. La excepción capturada es de tipo INTERRUPCION.
-     * 2. El flag de interrupción queda activo.
-     * 3. No se procesaron TODOS los archivos (se detuvo antes).
-     */
     @Test
     public void testAuditarProyectoInterrupcionDuranteEjecucion() throws Exception {
         Path tempDb = Files.createTempFile("cortana-test-", ".db");
@@ -728,10 +721,6 @@ public class AuditoriaServiceTest {
         }
     }
 
-    /**
-     * Prueba de fallo de persistencia individual: si guardarInforme() falla para un archivo,
-     * los demás archivos deben seguir procesándose.
-     */
     @Test
     public void testAuditarProyectoFalloPersistenciaContinua() throws Exception {
         Path tempDb = Files.createTempFile("cortana-test-", ".db");
@@ -747,7 +736,6 @@ public class AuditoriaServiceTest {
                 @Override
                 public ResultadoArchivo guardarInforme(ResultadoArchivo resultado) throws AuditoriaException {
                     if (resultado.archivo().getFileName().toString().equals("B.java")) {
-                        // CORRECCIÓN: constructor ahora requiere Tipo
                         throw new AuditoriaException(
                                 "Simulación de fallo de persistencia en B.java",
                                 AuditoriaException.Tipo.PERSISTENCIA);
@@ -766,6 +754,328 @@ public class AuditoriaServiceTest {
                     .anyMatch(e -> e.archivo().getFileName().toString().equals("B.java")
                             && e.tipo() == AuditoriaService.AuditoriaException.Tipo.PERSISTENCIA);
             assertTrue("Debe haber un error de persistencia en B.java", errorEnB);
+        } finally {
+            Files.deleteIfExists(tempDb);
+            borrarRecursivamente(tempDir);
+        }
+    }
+
+    // ============================================================
+    // TESTS DE CACHÉ (Bloque 5.1)
+    // ============================================================
+
+    @Test
+    public void testCacheHitReutilizaInforme() throws Exception {
+        Path tempDb = Files.createTempFile("cortana-test-", ".db");
+        Path tempDir = Files.createTempDirectory("cortana-test-");
+        Path archivoJava = tempDir.resolve("Test.java");
+        Files.writeString(archivoJava, "public class Test {}", StandardCharsets.UTF_8);
+
+        try {
+            OllamaClientStub stub = new OllamaClientStub(new InformeAuditoria(100, "OK", List.of()));
+            AuditoriaService service = new AuditoriaService(stub, tempDb.toString(), "test-model", "test-v1");
+
+            // Primera auditoría: cache miss
+            AuditoriaService.ResultadoArchivo r1 = service.auditarArchivo(archivoJava);
+            r1 = service.guardarInforme(r1);
+            assertEquals("Debe llamar a Ollama la primera vez", 1, stub.getVecesLlamado());
+
+            // Segunda auditoría: cache hit
+            AuditoriaService.ResultadoArchivo r2 = service.auditarArchivo(archivoJava);
+            assertEquals("No debe llamar a Ollama en cache hit", 1, stub.getVecesLlamado());
+            assertEquals("Debe reutilizar el mismo informe", r1.informeId(), r2.informeId());
+        } finally {
+            Files.deleteIfExists(tempDb);
+            borrarRecursivamente(tempDir);
+        }
+    }
+
+    @Test
+    public void testCacheMissLlamaAOllama() throws Exception {
+        Path tempDb = Files.createTempFile("cortana-test-", ".db");
+        Path tempDir = Files.createTempDirectory("cortana-test-");
+        Path archivoJava = tempDir.resolve("Nuevo.java");
+        Files.writeString(archivoJava, "public class Nuevo {}", StandardCharsets.UTF_8);
+
+        try {
+            OllamaClientStub stub = new OllamaClientStub(new InformeAuditoria(100, "OK", List.of()));
+            AuditoriaService service = new AuditoriaService(stub, tempDb.toString(), "test-model", "test-v1");
+
+            service.auditarArchivo(archivoJava);
+            assertEquals("Debe llamar a Ollama para archivo nuevo", 1, stub.getVecesLlamado());
+        } finally {
+            Files.deleteIfExists(tempDb);
+            borrarRecursivamente(tempDir);
+        }
+    }
+
+    @Test
+    public void testCacheInvalidadoPorModelo() throws Exception {
+        Path tempDb = Files.createTempFile("cortana-test-", ".db");
+        Path tempDir = Files.createTempDirectory("cortana-test-");
+        Path archivoJava = tempDir.resolve("Test.java");
+        Files.writeString(archivoJava, "public class Test {}", StandardCharsets.UTF_8);
+
+        try {
+            OllamaClientStub stub = new OllamaClientStub(new InformeAuditoria(100, "OK", List.of()));
+
+            // Primera auditoría con modelo "v1"
+            AuditoriaService service1 = new AuditoriaService(stub, tempDb.toString(), "modelo-v1", "test-v1");
+            AuditoriaService.ResultadoArchivo r1 = service1.auditarArchivo(archivoJava);
+            r1 = service1.guardarInforme(r1);
+            assertEquals("Primera auditoría debe llamar a Ollama", 1, stub.getVecesLlamado());
+
+            // Segunda auditoría con modelo "v2" (cambio de modelo)
+            AuditoriaService service2 = new AuditoriaService(stub, tempDb.toString(), "modelo-v2", "test-v1");
+            AuditoriaService.ResultadoArchivo r2 = service2.auditarArchivo(archivoJava);
+            assertEquals("Debe re-auditar si cambia el modelo", 2, stub.getVecesLlamado());
+            assertNull("No debe tener informeId hasta guardar", r2.informeId());
+        } finally {
+            Files.deleteIfExists(tempDb);
+            borrarRecursivamente(tempDir);
+        }
+    }
+
+    // ============================================================
+    // TESTS DE REGRESIÓN — Bug de duplicados en caché (Bloque 5.1)
+    // ============================================================
+
+    @Test
+    public void testAuditarProyectoSegundaEjecucionNoDuplicaInformes() throws Exception {
+        Path tempDb = Files.createTempFile("cortana-test-", ".db");
+        Path tempDir = Files.createTempDirectory("cortana-test-");
+        Files.writeString(tempDir.resolve("A.java"), "public class A {}", StandardCharsets.UTF_8);
+        Files.writeString(tempDir.resolve("B.java"), "public class B {}", StandardCharsets.UTF_8);
+
+        try {
+            OllamaClientStub stub = new OllamaClientStub(new InformeAuditoria(100, "OK", List.of()));
+            AuditoriaService service = new AuditoriaService(stub, tempDb.toString(), "test-model", "test-v1");
+
+            // Primera auditoría: cache miss, se guardan 2 informes
+            AuditoriaService.ResultadoProyecto r1 = service.auditarProyecto(tempDir);
+            assertEquals(2, r1.totalArchivosProcesados());
+            assertEquals(2, stub.getVecesLlamado());
+
+            // Contar informes en BD tras primera pasada
+            int informesTrasPrimera;
+            try (DatabaseConnection db = new DatabaseConnection(tempDb.toString())) {
+                db.inicializarEsquema();
+                try (java.sql.Statement stmt = db.getConnection().createStatement();
+                     java.sql.ResultSet rs = stmt.executeQuery("SELECT COUNT(*) FROM informes_auditoria")) {
+                    rs.next();
+                    informesTrasPrimera = rs.getInt(1);
+                }
+            }
+            assertEquals("Primera pasada debe crear 2 informes", 2, informesTrasPrimera);
+
+            // Segunda auditoría: cache hit, NO debe guardar nada nuevo
+            AuditoriaService.ResultadoProyecto r2 = service.auditarProyecto(tempDir);
+            assertEquals(2, r2.totalArchivosProcesados());
+            assertEquals("Ollama no debe ser llamado en cache hit", 2, stub.getVecesLlamado());
+
+            // Contar informes en BD tras segunda pasada
+            int informesTrasSegunda;
+            try (DatabaseConnection db = new DatabaseConnection(tempDb.toString())) {
+                db.inicializarEsquema();
+                try (java.sql.Statement stmt = db.getConnection().createStatement();
+                     java.sql.ResultSet rs = stmt.executeQuery("SELECT COUNT(*) FROM informes_auditoria")) {
+                    rs.next();
+                    informesTrasSegunda = rs.getInt(1);
+                }
+            }
+            assertEquals("Segunda pasada NO debe duplicar informes",
+                    informesTrasPrimera, informesTrasSegunda);
+
+            // Verificar que los IDs reutilizados coinciden
+            Set<Integer> idsPrimera = new HashSet<>();
+            r1.resultados().forEach(ra -> idsPrimera.add(ra.informeId()));
+            Set<Integer> idsSegunda = new HashSet<>();
+            r2.resultados().forEach(ra -> idsSegunda.add(ra.informeId()));
+            assertEquals("Los IDs deben ser los mismos en ambas pasadas", idsPrimera, idsSegunda);
+        } finally {
+            Files.deleteIfExists(tempDb);
+            borrarRecursivamente(tempDir);
+        }
+    }
+
+    @Test
+    public void testGuardarInformeConCacheHitNoDuplica() throws Exception {
+        Path tempDb = Files.createTempFile("cortana-test-", ".db");
+        Path tempDir = Files.createTempDirectory("cortana-test-");
+        Path archivoJava = tempDir.resolve("Test.java");
+        Files.writeString(archivoJava, "public class Test {}", StandardCharsets.UTF_8);
+
+        try {
+            OllamaClientStub stub = new OllamaClientStub(new InformeAuditoria(100, "OK", List.of()));
+            AuditoriaService service = new AuditoriaService(stub, tempDb.toString(), "test-model", "test-v1");
+
+            // Primera vez: auditar + guardar
+            AuditoriaService.ResultadoArchivo r1 = service.auditarArchivo(archivoJava);
+            r1 = service.guardarInforme(r1);
+            int idOriginal = r1.informeId();
+            assertNotNull(idOriginal);
+
+            // Segunda vez: cache hit (ya trae informeId) + guardarInforme()
+            AuditoriaService.ResultadoArchivo r2 = service.auditarArchivo(archivoJava);
+            assertNotNull("Cache hit debe traer informeId", r2.informeId());
+            r2 = service.guardarInforme(r2);
+
+            // Verificar que sigue habiendo exactamente 1 informe en BD
+            try (DatabaseConnection db = new DatabaseConnection(tempDb.toString())) {
+                db.inicializarEsquema();
+                try (java.sql.Statement stmt = db.getConnection().createStatement();
+                     java.sql.ResultSet rs = stmt.executeQuery("SELECT COUNT(*) FROM informes_auditoria")) {
+                    rs.next();
+                    assertEquals("No debe haber duplicados", 1, rs.getInt(1));
+                }
+            }
+            assertEquals("El ID debe permanecer igual", Integer.valueOf(idOriginal), r2.informeId());
+        } finally {
+            Files.deleteIfExists(tempDb);
+            borrarRecursivamente(tempDir);
+        }
+    }
+    /**
+     * Escenario 11: fallo en consulta de caché debe propagar error, no silenciarlo.
+     */
+    @Test
+    public void testFalloEnConsultaDeCachePropagaError() throws Exception {
+        Path tempDb = Files.createTempFile("cortana-test-", ".db");
+        Path tempDir = Files.createTempDirectory("cortana-test-");
+        Path archivoJava = tempDir.resolve("Test.java");
+        Files.writeString(archivoJava, "public class Test {}", StandardCharsets.UTF_8);
+
+        try {
+            OllamaClientStub stub = new OllamaClientStub(new InformeAuditoria(100, "OK", List.of()));
+            
+            // Service con ruta de BD inválida para forzar error de caché
+            AuditoriaService service = new AuditoriaService(stub, "/ruta/invalida/cortana.db", "test-model", "test-v1");
+
+            AuditoriaService.AuditoriaException excepcion = assertThrows(
+                    AuditoriaService.AuditoriaException.class,
+                    () -> service.auditarArchivo(archivoJava)
+            );
+
+            assertEquals("El tipo debe ser PERSISTENCIA",
+                    AuditoriaService.AuditoriaException.Tipo.PERSISTENCIA,
+                    excepcion.getTipo());
+            assertTrue("El mensaje debe mencionar caché o BD",
+                    excepcion.getMessage().toLowerCase().contains("caché") 
+                    || excepcion.getMessage().toLowerCase().contains("base de datos"));
+        } finally {
+            Files.deleteIfExists(tempDb);
+            borrarRecursivamente(tempDir);
+        }
+    }
+    // ============================================================
+    // TESTS DE STREAMING (Bloque 5.3)
+    // ============================================================
+
+    /**
+     * FASE 5.3: Verifica que onHallazgo() se invoca por cada hallazgo encontrado,
+     * en el orden correcto, y que onArchivo() se invoca por cada archivo.
+     */
+    @Test
+    public void testStreamingPublicaHallazgosEnOrden() throws Exception {
+        Path tempDb = Files.createTempFile("cortana-test-", ".db");
+        Path tempDir = Files.createTempDirectory("cortana-test-");
+        Files.writeString(tempDir.resolve("A.java"), "public class A {}", StandardCharsets.UTF_8);
+        Files.writeString(tempDir.resolve("B.java"), "public class B {}", StandardCharsets.UTF_8);
+
+        try {
+            // Stub que devuelve 2 hallazgos por archivo
+            List<Hallazgo> hallazgosPorArchivo = List.of(
+                new Hallazgo("ALTO", 1, "Problema 1", "Solución 1"),
+                new Hallazgo("MEDIO", 2, "Problema 2", "Solución 2")
+            );
+            OllamaClientStub stub = new OllamaClientStub(
+                new InformeAuditoria(70, "Resumen", hallazgosPorArchivo)
+            );
+            AuditoriaService service = new AuditoriaService(stub, tempDb.toString(), "test-model", "test-v1");
+
+            // Listas para registrar el orden de invocación
+            java.util.List<String> archivosProcesados = new java.util.ArrayList<>();
+            java.util.List<String> hallazgosRecibidos = new java.util.ArrayList<>();
+
+            AuditoriaService.ProgresoAuditoria progreso = new AuditoriaService.ProgresoAuditoria() {
+                @Override
+                public void onArchivo(int actual, int total, String nombreArchivo) {
+                    archivosProcesados.add(nombreArchivo);
+                }
+
+                @Override
+                public void onHallazgo(String nombreArchivo, Hallazgo hallazgo) {
+                    hallazgosRecibidos.add(nombreArchivo + ":" + hallazgo.descripcion());
+                }
+            };
+
+            AuditoriaService.ResultadoProyecto resultado = service.auditarProyecto(tempDir, progreso);
+
+            // Verificaciones
+            assertEquals(2, resultado.totalArchivosProcesados());
+            assertEquals(2, archivosProcesados.size());
+            assertEquals("A.java", archivosProcesados.get(0));
+            assertEquals("B.java", archivosProcesados.get(1));
+
+            // 2 archivos × 2 hallazgos = 4 hallazgos totales
+            assertEquals("Deben recibirse 4 hallazgos (2 por archivo)", 4, hallazgosRecibidos.size());
+            assertEquals("A.java:Problema 1", hallazgosRecibidos.get(0));
+            assertEquals("A.java:Problema 2", hallazgosRecibidos.get(1));
+            assertEquals("B.java:Problema 1", hallazgosRecibidos.get(2));
+            assertEquals("B.java:Problema 2", hallazgosRecibidos.get(3));
+        } finally {
+            Files.deleteIfExists(tempDb);
+            borrarRecursivamente(tempDir);
+        }
+    }
+
+    /**
+     * FASE 5.3: Verifica que el streaming no bloquea la auditoría.
+     * El callback puede ser lento y la auditoría debe continuar.
+     */
+    @Test
+    public void testStreamingNoBloqueaAuditoria() throws Exception {
+        Path tempDb = Files.createTempFile("cortana-test-", ".db");
+        Path tempDir = Files.createTempDirectory("cortana-test-");
+        Files.writeString(tempDir.resolve("A.java"), "public class A {}", StandardCharsets.UTF_8);
+        Files.writeString(tempDir.resolve("B.java"), "public class B {}", StandardCharsets.UTF_8);
+        Files.writeString(tempDir.resolve("C.java"), "public class C {}", StandardCharsets.UTF_8);
+
+        try {
+            OllamaClientStub stub = new OllamaClientStub(
+                new InformeAuditoria(80, "OK",
+                    List.of(new Hallazgo("BAJO", 1, "Info", "Nada")))
+            );
+            AuditoriaService service = new AuditoriaService(stub, tempDb.toString(), "test-model", "test-v1");
+
+            // Callback que simula procesamiento lento (50ms por hallazgo)
+            java.util.concurrent.atomic.AtomicInteger hallazgosProcesados = new java.util.concurrent.atomic.AtomicInteger(0);
+
+            AuditoriaService.ProgresoAuditoria progreso = new AuditoriaService.ProgresoAuditoria() {
+                @Override
+                public void onArchivo(int actual, int total, String nombreArchivo) {
+                    // No hacer nada
+                }
+
+                @Override
+                public void onHallazgo(String nombreArchivo, Hallazgo hallazgo) {
+                    try {
+                        Thread.sleep(50); // Simular procesamiento lento
+                    } catch (InterruptedException e) {
+                        Thread.currentThread().interrupt();
+                    }
+                    hallazgosProcesados.incrementAndGet();
+                }
+            };
+
+            long inicio = System.currentTimeMillis();
+            AuditoriaService.ResultadoProyecto resultado = service.auditarProyecto(tempDir, progreso);
+            long duracion = System.currentTimeMillis() - inicio;
+
+            assertEquals(3, resultado.totalArchivosProcesados());
+            assertEquals(3, hallazgosProcesados.get());
+            // La auditoría debe haber terminado (aunque el callback sea lento)
+            assertTrue("La auditoría debe completar en tiempo razonable", duracion < 10000);
         } finally {
             Files.deleteIfExists(tempDb);
             borrarRecursivamente(tempDir);
