@@ -23,7 +23,6 @@ public class ParallelFileProcessorTest {
         Path tempDb = Files.createTempFile("cortana-test-", ".db");
         Path tempDir = Files.createTempDirectory("cortana-test-");
         
-        // Crear 25 archivos
         for (int i = 0; i < 25; i++) {
             Files.writeString(tempDir.resolve("Archivo" + i + ".java"),
                 "public class Archivo" + i + " {}", StandardCharsets.UTF_8);
@@ -32,6 +31,9 @@ public class ParallelFileProcessorTest {
         try {
             ParallelFileProcessor processor = new ParallelFileProcessor(
                 4, tempDb.toString(), "test-model", "test-v1");
+            
+            // CORRECCIÓN: inicializar esquema ANTES de procesar
+            processor.inicializarEsquema();
 
             List<Path> archivos = Files.list(tempDir)
                 .filter(p -> p.toString().endsWith(".java"))
@@ -47,7 +49,6 @@ public class ParallelFileProcessorTest {
             assertTrue("Debe procesar 25 archivos en <3 seg, tardó: " + duracion + "ms",
                 duracion < 3000);
             
-            // Todos deben ser cache-miss (primera vez)
             long cacheMiss = resultados.stream()
                 .filter(r -> !r.cacheHit())
                 .count();
@@ -79,6 +80,9 @@ public class ParallelFileProcessorTest {
 
             ParallelFileProcessor processor = new ParallelFileProcessor(
                 4, tempDb.toString(), "test-model", "test-v1");
+            
+            // CORRECCIÓN: inicializar esquema ANTES de procesar
+            processor.inicializarEsquema();
 
             List<ParallelFileProcessor.ResultadoParalelo> resultados = 
                 processor.procesarArchivos(List.of(archivo));
@@ -98,7 +102,6 @@ public class ParallelFileProcessorTest {
         Path tempDb = Files.createTempFile("cortana-test-", ".db");
         Path tempDir = Files.createTempDirectory("cortana-test-");
         
-        // Crear 10 archivos
         for (int i = 0; i < 10; i++) {
             Files.writeString(tempDir.resolve("Archivo" + i + ".java"),
                 "public class Archivo" + i + " { int x = " + i + "; }", 
@@ -108,6 +111,9 @@ public class ParallelFileProcessorTest {
         try {
             ParallelFileProcessor processor = new ParallelFileProcessor(
                 4, tempDb.toString(), "test-model", "test-v1");
+            
+            // CORRECCIÓN: inicializar esquema ANTES de procesar
+            processor.inicializarEsquema();
 
             List<Path> archivos = Files.list(tempDir)
                 .filter(p -> p.toString().endsWith(".java"))
@@ -121,7 +127,7 @@ public class ParallelFileProcessorTest {
             
             // Verificar que todos tienen hash calculado
             resultados.forEach(r -> {
-                assertNotNull("Hash no debe ser null", r.hash());
+                assertNotNull("Hash no debe ser null para " + r.archivo().getFileName(), r.hash());
                 assertEquals(64, r.hash().length());
             });
 

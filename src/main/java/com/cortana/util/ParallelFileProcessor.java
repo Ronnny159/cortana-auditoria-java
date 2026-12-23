@@ -24,6 +24,10 @@ import java.util.concurrent.atomic.AtomicInteger;
  * - ResultadoParalelo incluye contenido (evita re-lectura en AuditoriaParalelaService)
  * - ResultadoParalelo incluye informeId (evita doble consulta SQLite)
  * - Nueva excepción ProcesamientoParaleloException (no confunde timeout con interrupción)
+ * 
+ * CORRECCIONES REVISOR (post-6.1):
+ * - Cancelación explícita de futures pendientes en timeout (no espera 10s)
+ * - Inicialización de esquema UNA VEZ antes de lanzar tareas (no por archivo)
  */
 public class ParallelFileProcessor {
 
@@ -41,12 +45,27 @@ public class ParallelFileProcessor {
         this.versionPrompt = versionPrompt;
     }
 
+    /**
+     * Inicializa el esquema de SQLite UNA SOLA VEZ antes de procesar archivos.
+     * 
+     * CORRECCIÓN REVISOR: evita que cada thread ejecute CREATE TABLE IF NOT EXISTS
+     * en paralelo (contención sobre la BD).
+     * 
+     * Debe llamarse desde el hilo principal ANTES de procesarArchivos().
+     */
+    public void inicializarEsquema() throws SQLException, IOException {
+        try (DatabaseConnection db = new DatabaseConnection(dbPath)) {
+            db.inicializarEsquema();
+        }
+    }
+
     public List<ResultadoParalelo> procesarArchivos(List<Path> archivos) 
             throws InterruptedException, ProcesamientoParaleloException {
         
         ExecutorService executor = Executors.newFixedThreadPool(numThreads);
         AtomicInteger contador = new AtomicInteger(0);
         int total = archivos.size();
+        boolean huboTimeout = false;
 
         try {
             List<Future<ResultadoParalelo>> futures = new ArrayList<>();
@@ -60,32 +79,45 @@ public class ParallelFileProcessor {
             }
 
             List<ResultadoParalelo> resultados = new ArrayList<>();
+            List<String> errores = new ArrayList<>();
 
-            for (Future<ResultadoParalelo> future : futures) {
+            for (int i = 0; i < futures.size(); i++) {
+                Future<ResultadoParalelo> future = futures.get(i);
                 try {
                     resultados.add(future.get(30, TimeUnit.SECONDS));
                 } catch (TimeoutException e) {
-                    throw new ProcesamientoParaleloException(
-                        "Timeout procesando archivo (30s excedidos): " + e.getMessage(), e);
+                    // CORRECCIÓN REVISOR: cancelar explícitamente la tarea pendiente
+                    future.cancel(true);
+                    huboTimeout = true;
+                    Path archivo = archivos.get(i);
+                    errores.add("Timeout procesando " + archivo.getFileName() + 
+                        " (30s excedidos). Tarea cancelada.");
                 } catch (ExecutionException e) {
                     throw new ProcesamientoParaleloException(
                         "Error procesando archivo: " + e.getCause().getMessage(), e.getCause());
                 }
             }
 
+            // Si hubo timeouts, reportarlos como excepción (no silenciar)
+            if (huboTimeout) {
+                throw new ProcesamientoParaleloException(
+                    "Se cancelaron " + errores.size() + " tarea(s) por timeout: " + 
+                    String.join("; ", errores), null);
+            }
+
             return resultados;
 
         } finally {
-            executor.shutdown();
-            if (!executor.awaitTermination(10, TimeUnit.SECONDS)) {
-                executor.shutdownNow();
-            }
+            // CORRECCIÓN REVISOR: shutdownNow() inmediato, no esperar 10s
+            executor.shutdownNow();
+            // No usamos awaitTermination porque ya cancelamos los futures con timeout
         }
     }
 
     /**
      * Procesa un archivo individual: leer → hash → consultar caché.
      * CORRECCIÓN FASE 6.1: conserva el contenido leído para evitar re-lecturas.
+     * CORRECCIÓN REVISOR: ya NO llama a inicializarEsquema() (se hace una vez antes).
      */
     private ResultadoParalelo procesarArchivoIndividual(Path archivo, int actual, int total) 
             throws InterruptedException {
@@ -102,9 +134,8 @@ public class ParallelFileProcessor {
             // 2. Calcular hash sobre el contenido leído
             String hash = HashUtil.sha256(contenido);
 
-            // 3. Consultar caché
+            // 3. Consultar caché (sin inicializar esquema, ya está inicializado)
             try (DatabaseConnection db = new DatabaseConnection(dbPath)) {
-                db.inicializarEsquema();
                 InformeAuditoriaDAO dao = new InformeAuditoriaDAO(db.getConnection());
                 
                 InformeAuditoriaDAO.InformeDetalle cache = 
@@ -114,11 +145,9 @@ public class ParallelFileProcessor {
                     InformeAuditoria informe = new InformeAuditoria(
                         cache.puntuacion(), cache.resumen(), cache.hallazgos()
                     );
-                    // Cache HIT: incluye informeId Y contenido
                     return new ResultadoParalelo(archivo, hash, true, informe, 
                         cache.id(), contenido, null, actual, total);
                 } else {
-                    // Cache MISS: incluye contenido para evitar re-lectura
                     return new ResultadoParalelo(archivo, hash, false, null, 
                         null, contenido, null, actual, total);
                 }
@@ -130,20 +159,13 @@ public class ParallelFileProcessor {
         }
     }
 
-    /**
-     * Resultado del procesamiento paralelo de un archivo.
-     * 
-     * CORRECCIÓN FASE 6.1:
-     * - informeId: evita doble consulta SQLite en AuditoriaParalelaService
-     * - contenido: evita re-lectura del archivo (consistencia hash/código)
-     */
     public record ResultadoParalelo(
         Path archivo,
         String hash,
         boolean cacheHit,
         InformeAuditoria informeCacheado,
         Integer informeId,
-        String contenido,       // NUEVO FASE 6.1: contenido original leído
+        String contenido,
         String error,
         int actual,
         int total

@@ -4,7 +4,9 @@ import com.cortana.business.OllamaClient;
 import com.cortana.business.OllamaQueue;
 import com.cortana.util.ParallelFileProcessor;
 
+import java.io.IOException;
 import java.nio.file.Path;
+import java.sql.SQLException;
 import java.util.ArrayList;
 import java.util.List;
 
@@ -13,10 +15,9 @@ import java.util.List;
  * 
  * FASE 6.1: Elige automáticamente el modo óptimo según el tamaño del proyecto.
  * 
- * CORRECCIONES FASE 6.1:
- * - No re-lee archivos (usa r.contenido() de ResultadoParalelo)
- * - Combina errores de la cola con errores de FASE 1
- * - Maneja ProcesamientoParaleloException correctamente
+ * CORRECCIONES REVISOR (post-6.1):
+ * - Inicializa esquema SQLite UNA VEZ antes de procesar archivos
+ * - Maneja SQLException de inicialización como error de persistencia
  */
 public class AuditoriaParalelaService {
 
@@ -57,9 +58,7 @@ public class AuditoriaParalelaService {
     /**
      * Auditoría completa con modo híbrido adaptativo.
      * 
-     * CORRECCIONES FASE 6.1:
-     * - Usa r.contenido() (no re-lee archivo) → consistencia hash/código
-     * - Combina errores de cola con errores de FASE 1 → trazabilidad completa
+     * CORRECCIÓN REVISOR: inicializa esquema SQLite UNA VEZ antes de procesar.
      */
     public AuditoriaService.ResultadoProyecto auditarProyecto(
             Path directorioProyecto, 
@@ -86,6 +85,21 @@ public class AuditoriaParalelaService {
         ParallelFileProcessor processor = new ParallelFileProcessor(
             numThreads, dbPath, modeloUsado, versionPrompt);
         
+        // CORRECCIÓN REVISOR: inicializar esquema UNA VEZ antes de lanzar tareas
+        try {
+            processor.inicializarEsquema();
+        } catch (SQLException e) {
+            throw new AuditoriaService.AuditoriaException(
+                "No se pudo inicializar la base de datos: " + e.getMessage(),
+                AuditoriaService.AuditoriaException.Tipo.PERSISTENCIA,
+                e);
+        } catch (IOException e) {
+            throw new AuditoriaService.AuditoriaException(
+                "No se pudo acceder a la base de datos: " + e.getMessage(),
+                AuditoriaService.AuditoriaException.Tipo.PERSISTENCIA,
+                e);
+        }
+
         List<ParallelFileProcessor.ResultadoParalelo> resultadosParalelos;
         try {
             resultadosParalelos = processor.procesarArchivos(archivos);
@@ -112,7 +126,6 @@ public class AuditoriaParalelaService {
                 errores.add(new AuditoriaService.ErrorArchivo(
                     r.archivo(), r.error(), AuditoriaService.AuditoriaException.Tipo.IO));
             } else if (r.cacheHit()) {
-                // Cache HIT: usar informeId directo (sin doble consulta)
                 AuditoriaService.ResultadoArchivo resultado = new AuditoriaService.ResultadoArchivo(
                     r.archivo(), r.hash(), r.informeId(), r.informeCacheado());
                 cacheHits.add(resultado);
@@ -124,7 +137,6 @@ public class AuditoriaParalelaService {
                     }
                 }
             } else {
-                // CORRECCIÓN FASE 6.1: usar contenido ya leído (no re-leer del disco)
                 cacheMiss.add(new OllamaQueue.ArchivoPendiente(
                     r.archivo(), r.hash(), r.contenido()));
             }
@@ -135,13 +147,9 @@ public class AuditoriaParalelaService {
         if (!cacheMiss.isEmpty()) {
             OllamaQueue queue = new OllamaQueue(ollamaClient, dbPath, modeloUsado, versionPrompt);
             try {
-                // CORRECCIÓN FASE 6.1: procesarCola() retorna ResultadoCola
                 OllamaQueue.ResultadoCola resultadoCola = queue.procesarCola(cacheMiss, progreso);
                 resultadosOllama = resultadoCola.resultados();
-                
-                // CORRECCIÓN FASE 6.1: combinar errores de la cola con errores existentes
                 errores.addAll(resultadoCola.errores());
-                
             } catch (AuditoriaService.AuditoriaException e) {
                 if (e.getTipo() == AuditoriaService.AuditoriaException.Tipo.INTERRUPCION) {
                     throw e;
