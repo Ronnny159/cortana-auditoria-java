@@ -128,16 +128,19 @@ public class AuditoriaParalelaServiceTest {
     // ============================================================
 
     /**
-     * CORRECCIÓN REVISOR: Test de integridad REAL que simula race condition.
+     * CORRECCIÓN REVISOR: Test de integridad hash/contenido SIN deadlock.
      * 
      * Escenario:
-     * 1. FASE 1 (ParallelFileProcessor) lee el archivo con contenido original
-     * 2. Hook entre fases: el test modifica el archivo en disco
-     * 3. FASE 2 (OllamaQueue) audita el contenido
+     * 1. ParallelFileProcessor lee el archivo con contenido original
+     * 2. Callback entre fases modifica el archivo en disco INMEDIATAMENTE
+     * 3. OllamaQueue audita el contenido conservado (el original)
      * 
      * Verificación: El contenido auditado debe ser el ORIGINAL (no el modificado),
      * demostrando que OllamaQueue usa el contenido conservado por ParallelFileProcessor,
      * no re-lee el archivo.
+     * 
+     * CORRECCIÓN: Sin latches. El callback modifica el archivo inmediatamente,
+     * no espera a que Ollama comience.
      */
     @Test
     public void testIntegridadHashContenidoConRaceCondition() throws Exception {
@@ -150,20 +153,13 @@ public class AuditoriaParalelaServiceTest {
         Files.writeString(archivo, contenidoOriginal, StandardCharsets.UTF_8);
 
         try {
-            // Latch para sincronizar: se cuenta down cuando OllamaQueue empieza a auditar
-            CountDownLatch ollamaEmpezo = new CountDownLatch(1);
-            // Latch para que el test libere OllamaQueue después de modificar
-            CountDownLatch testModifico = new CountDownLatch(1);
-            
-            // Stub que captura el contenido auditado y usa latches para sincronización
+            // Stub que captura el contenido auditado
             String[] contenidoAuditado = new String[1];
             OllamaClient stub = new OllamaClient("http://localhost:11434", "stub") {
                 @Override
                 public InformeAuditoria auditarCodigo(String codigoJava) 
                         throws IOException, InterruptedException {
                     contenidoAuditado[0] = codigoJava;
-                    ollamaEmpezo.countDown(); // Notificar que FASE 2 empezó
-                    testModifico.await(5, TimeUnit.SECONDS); // Esperar a que el test modifique
                     return new InformeAuditoria(100, "OK", List.of());
                 }
             };
@@ -171,19 +167,14 @@ public class AuditoriaParalelaServiceTest {
             AuditoriaParalelaService servicio = new AuditoriaParalelaService(
                 stub, tempDb.toString(), "test-model", "test-v1");
 
-            // Hook entre FASE 1 y FASE 2: esperar a que OllamaQueue empiece, luego modificar
+            // CORRECCIÓN REVISOR: Hook entre FASE 1 y FASE 2
+            // Modifica el archivo INMEDIATAMENTE, sin esperar a Ollama
             servicio.setEntreFasesCallback(archivos -> {
                 try {
-                    // Esperar a que OllamaQueue empiece a auditar (FASE 2)
-                    ollamaEmpezo.await(5, TimeUnit.SECONDS);
-                    
-                    // MODIFICAR el archivo en disco (simula race condition)
+                    // Modificar el archivo en disco (simula race condition)
                     String contenidoModificado = "public class Modificable { int x = 2; }";
                     Files.writeString(archivo, contenidoModificado, StandardCharsets.UTF_8);
-                    
-                    // Liberar OllamaQueue para que continúe
-                    testModifico.countDown();
-                } catch (Exception e) {
+                } catch (IOException e) {
                     throw new RuntimeException(e);
                 }
             });
