@@ -83,7 +83,7 @@ public class AuditoriaParalelaServiceTest {
     @Test
     public void testModoSecuencialParaProyectosGrandes() {
         AuditoriaParalelaService servicio = new AuditoriaParalelaService(null);
-        assertEquals(1, servicio.calcularThreadsOptimos(50));
+        assertEquals(1, servicio.calcularThreadsOptimos(51));
         assertEquals(1, servicio.calcularThreadsOptimos(100));
         assertEquals(1, servicio.calcularThreadsOptimos(200));
     }

@@ -61,7 +61,7 @@ public class AuditoriaParalelaService {
     public int calcularThreadsOptimos(int numArchivos) {
         if (numArchivos < UMBRAL_PARALELO_AGRESIVO) {
             return THREADS_PARALELO_AGRESIVO;
-        } else if (numArchivos < UMBRAL_PARALELO_SUAVE) {
+        } else if (numArchivos <= UMBRAL_PARALELO_SUAVE) {
             return THREADS_PARALELO_SUAVE;
         } else {
             return THREADS_SECUENCIAL;
