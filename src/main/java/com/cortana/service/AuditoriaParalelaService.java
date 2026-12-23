@@ -9,15 +9,14 @@ import java.nio.file.Path;
 import java.sql.SQLException;
 import java.util.ArrayList;
 import java.util.List;
+import java.util.function.Consumer;
 
 /**
  * Servicio de auditoría con procesamiento HÍBRIDO ADAPTATIVO.
  * 
  * FASE 6.1: Elige automáticamente el modo óptimo según el tamaño del proyecto.
  * 
- * CORRECCIONES REVISOR (post-6.1):
- * - Inicializa esquema SQLite UNA VEZ antes de procesar archivos
- * - Maneja SQLException de inicialización como error de persistencia
+ * CORRECCIÓN REVISOR: Hook entreFasesCallback para tests de integridad.
  */
 public class AuditoriaParalelaService {
 
@@ -25,6 +24,9 @@ public class AuditoriaParalelaService {
     private final String dbPath;
     private final String modeloUsado;
     private final String versionPrompt;
+    
+    // CORRECCIÓN REVISOR: Hook para tests (null en producción)
+    private Consumer<List<Path>> entreFasesCallback;
 
     private static final int UMBRAL_PARALELO_AGRESIVO = 20;
     private static final int UMBRAL_PARALELO_SUAVE = 50;
@@ -45,6 +47,17 @@ public class AuditoriaParalelaService {
              "qwen2.5-coder:7b-instruct-q4_K_M", "fase4-v1");
     }
 
+    /**
+     * CORRECCIÓN REVISOR: Hook para inyectar lógica entre FASE 1 y FASE 2.
+     * Solo debe usarse en tests para simular race conditions.
+     * 
+     * @param callback se ejecuta después de ParallelFileProcessor y antes de OllamaQueue
+     *                 Recibe la lista de archivos procesados
+     */
+    public void setEntreFasesCallback(Consumer<List<Path>> callback) {
+        this.entreFasesCallback = callback;
+    }
+
     public int calcularThreadsOptimos(int numArchivos) {
         if (numArchivos < UMBRAL_PARALELO_AGRESIVO) {
             return THREADS_PARALELO_AGRESIVO;
@@ -58,7 +71,7 @@ public class AuditoriaParalelaService {
     /**
      * Auditoría completa con modo híbrido adaptativo.
      * 
-     * CORRECCIÓN REVISOR: inicializa esquema SQLite UNA VEZ antes de procesar.
+     * CORRECCIÓN REVISOR: Ejecuta entreFasesCallback entre FASE 1 y FASE 2 (si está definido).
      */
     public AuditoriaService.ResultadoProyecto auditarProyecto(
             Path directorioProyecto, 
@@ -85,7 +98,6 @@ public class AuditoriaParalelaService {
         ParallelFileProcessor processor = new ParallelFileProcessor(
             numThreads, dbPath, modeloUsado, versionPrompt);
         
-        // CORRECCIÓN REVISOR: inicializar esquema UNA VEZ antes de lanzar tareas
         try {
             processor.inicializarEsquema();
         } catch (SQLException e) {
@@ -114,6 +126,11 @@ public class AuditoriaParalelaService {
                 "Error en procesamiento paralelo: " + e.getMessage(),
                 AuditoriaService.AuditoriaException.Tipo.OTRO,
                 e);
+        }
+
+        // CORRECCIÓN REVISOR: Hook entre FASE 1 y FASE 2 (solo para tests)
+        if (entreFasesCallback != null) {
+            entreFasesCallback.accept(archivos);
         }
 
         // 4. Separar cache-hit de cache-miss
